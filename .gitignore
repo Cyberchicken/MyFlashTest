@@ -1,0 +1,4 @@
+# the built program and the files it writes next to itself
+out/
+# design notes in Italian, not part of the project
+Note redesign.md
