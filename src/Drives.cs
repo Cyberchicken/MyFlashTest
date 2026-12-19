@@ -160,6 +160,7 @@ namespace MyFlashTest
             public bool Media = true;
             public string Letter = "", Fs = "", Label = "";
             public long PartMB, UsedMB;
+            public string ServiceLetter = "";    // a small partition without a file system before the main one, as some drives come
             public List<string> Files = new List<string>();
             public LowLevelState Half;           // a low-level test stopped halfway
             public double HalfSeconds;           // how far it was, in the demo's seconds
@@ -208,6 +209,10 @@ namespace MyFlashTest
             h.Half.PnpId = h.D.PnpId; h.Half.DiskSize = h.D.DiskSize; h.Half.Stamp = DateTime.Today.AddHours(9).ToString("yyyy-MM-dd HH.mm.ss");
             h.Half.Phase = "write"; h.Half.Blocks = 32000; h.Half.NextBlock = 12800; h.Half.Paused = true; h.Half.FormatFs = "exFAT";
             h.HalfSeconds = Probe + 0.4 * Write;
+            // two partitions on one disk: a 16 MB one with a letter but no file system, then a fake filled by another tool
+            Disk p = Add(28, "Flash USB Disk", "1225:3238", "3727122C772D", 61000, 14848, "U", "exFAT", "blu1", 60984, 60984);
+            p.ServiceLetter = "T";
+            p.Files.Add("$chkflsh.tmp");
             // a card reader without a card
             Disk e = Add(26, "Mass Storage Device", "058F:6366", "058F63666485", 0, 0, "", "", "", 0, 0);
             e.Media = false;
@@ -228,6 +233,12 @@ namespace MyFlashTest
             List<DeviceRow> rows = new List<DeviceRow>();
             foreach (Disk k in disks)
             {
+                if (k.Media && k.ServiceLetter != "")
+                {
+                    DeviceRow s = new DeviceRow(); s.Key = k.ServiceLetter + ":"; s.Media = true; s.LowLevel = k.Half;
+                    s.Drive = Copy(k.D); s.Drive.Letter = k.ServiceLetter; s.Drive.PartitionOffset = 1L << 20; s.Drive.PartitionSize = 16L << 20;
+                    rows.Add(s);
+                }
                 DeviceRow r = new DeviceRow();
                 r.Media = k.Media;
                 r.LowLevel = k.Half;
@@ -372,7 +383,7 @@ namespace MyFlashTest
                 if (w.StopAsked || t >= end)
                 {
                     // what was written is lost in any case
-                    k.Letter = ""; k.Fs = ""; k.Label = ""; k.PartMB = 0; k.UsedMB = 0; k.Files.Clear();
+                    k.Letter = ""; k.ServiceLetter = ""; k.Fs = ""; k.Label = ""; k.PartMB = 0; k.UsedMB = 0; k.Files.Clear();
                     if (w.StopAsked)
                     {
                         // stopped after the probe: it can go on later
@@ -457,13 +468,13 @@ namespace MyFlashTest
 
         string DoFormat(Disk k, long mb, string fs, string label)
         {
-            k.Letter = FreeLetter(); k.Fs = fs; k.Label = label; k.PartMB = Math.Min(mb, k.D.SizeMB); k.UsedMB = 0; k.Files.Clear();
+            k.ServiceLetter = ""; k.Letter = FreeLetter(); k.Fs = fs; k.Label = label; k.PartMB = Math.Min(mb, k.D.SizeMB); k.UsedMB = 0; k.Files.Clear();
             return string.Format("Formatted: {0:N0} MB, {1}{2}", k.PartMB, fs, label != "" ? ", label \"" + label + "\"" : "");
         }
 
         string FreeLetter()
         {
-            for (char c = 'P'; c <= 'Z'; c++) if (!disks.Any(k => k.Letter == c.ToString())) return c.ToString();
+            for (char c = 'P'; c <= 'Z'; c++) if (!disks.Any(k => k.Letter == c.ToString() || k.ServiceLetter == c.ToString())) return c.ToString();
             return "Z";
         }
 
