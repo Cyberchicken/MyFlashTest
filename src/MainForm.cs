@@ -386,9 +386,25 @@ namespace MyFlashTest
         }
 
         // --- the right side -------------------------------------------------------------------
+        // The other rows of the selected row's disk (its other partitions) get a light background: a low-level test or
+        // a format of one of them erases them all.
+        static readonly Color SiblingColor = Color.FromArgb(221, 235, 247);
+        void MarkSiblings(DeviceRow selected)
+        {
+            int disk = selected != null ? selected.Drive.DiskNumber : -1;
+            foreach (ListViewItem item in list.Items)
+            {
+                DeviceRow r = (DeviceRow)item.Tag;
+                bool sibling = disk >= 0 && r != null && r.Key != selected.Key && r.Drive.DiskNumber == disk;
+                Color c = sibling ? SiblingColor : list.BackColor;
+                if (item.BackColor != c) item.BackColor = c;
+            }
+        }
+
         void ShowSelected()
         {
             DeviceRow d = Selected();
+            MarkSiblings(d);
             RowView v = d == null || !views.ContainsKey(d.Key) ? null : views[d.Key];
             if (d == null || v == null)
             {
