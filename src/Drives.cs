@@ -22,6 +22,7 @@ namespace MyFlashTest
         public bool Empty { get { return Files.Count == 0; } }
         public FullState State;           // half-done full test on this volume
         public TestedDrive Tested;        // its last low-level test, from the catalog
+        public LastTest Last;             // its last test of any kind, from the catalog
         public LowLevelState LowLevel;    // a low-level test of its disk: half done, or where the drive stopped working
     }
 
@@ -34,7 +35,9 @@ namespace MyFlashTest
         bool CatalogBusy { get; }         // a test is waiting to write its row: the catalog is open in another program
         void Start(string arguments);     // a test, with the same arguments as the command line
         void Stop(int pid);
+        void Kill(int pid);               // a test that does not answer (stuck in a write): its state is saved, Resume goes on
         TestedDrive Tested(FlashDrive d);
+        LastTest Last(FlashDrive d);
         void Forget();                    // after a format: read the disks again
         void DeleteHalfDone(DeviceRow d);
         void ForgetLowLevel(DeviceRow d); // throw away a half-done low-level test
@@ -55,9 +58,10 @@ namespace MyFlashTest
             foreach (ManagementObject disk in disks.Cast<ManagementObject>().OrderBy(d => Convert.ToInt32(d["Number"])))
             {
                 int number = Convert.ToInt32(disk["Number"]);
-                string cacheKey = disk["Path"] + "|" + disk["Size"];
+                string cacheKey = disk["Path"] + "|" + disk["Size"] + "|" + number;      // the same drive can come back with another number
                 FlashDrive drive;
-                if (!diskCache.TryGetValue(cacheKey, out drive)) { drive = FlashDrive.ForDisk(number); diskCache[cacheKey] = drive; }
+                lock (diskCache) diskCache.TryGetValue(cacheKey, out drive);     // not locked during the slow query: Forget must not wait for it
+                if (drive == null) { drive = FlashDrive.ForDisk(number); lock (diskCache) diskCache[cacheKey] = drive; }
                 LowLevelState low = drive.DiskSize > 0 ? LowLevelState.Read(drive.PnpId, drive.DiskSize) : null;
                 List<ManagementObject> parts = new List<ManagementObject>();
                 foreach (ManagementObject p in new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT DriveLetter, Offset, Size FROM MSFT_Partition WHERE DiskNumber=" + number).Get())
@@ -97,10 +101,11 @@ namespace MyFlashTest
                 Dictionary<string, object> s;
                 try { s = Json.Read<Dictionary<string, object>>(File.ReadAllText(f)); } catch { continue; }
                 bool alive = false;
-                try { alive = Process.GetProcessById(Convert.ToInt32(s["Pid"])).ProcessName.Equals("MyFlashTest", StringComparison.OrdinalIgnoreCase); } catch { }
+                try { alive = WorkerStatus.Running(Convert.ToInt32(s["Pid"])); } catch { }
                 DateTime time = File.GetLastWriteTime(f);
-                if (!alive && time < DateTime.Now.AddDays(-2)) { try { File.Delete(f); } catch { } continue; }
                 bool ended = s.ContainsKey("Ended") && Convert.ToBoolean(s["Ended"]);
+                // a test that died halfway (its state file says where it was) or an error older than two days
+                if (!alive && (!ended || time < DateTime.Now.AddDays(-2))) { try { File.Delete(f); } catch { } continue; }
                 s["Alive"] = alive && !ended;
                 if (alive && s.ContainsKey("CatalogBusy") && Convert.ToBoolean(s["CatalogBusy"])) busy = true;
                 s["FileTime"] = time;
@@ -110,16 +115,34 @@ namespace MyFlashTest
             return all;
         }
 
-        public void Start(string arguments)
+        public void Start(string arguments) { StartWorker(arguments); }
+
+        // A test as a hidden process of this same exe: it runs on its own, the window and the command line follow it.
+        // Started through WMI, so it is nobody's child: it goes on when whoever started it is closed (a terminal, an
+        // agent's shell, a program that ends all its children). It has no console to write into either.
+        public static Process StartWorker(string arguments)
         {
-            ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, arguments);
-            psi.UseShellExecute = false; psi.CreateNoWindow = true;
-            Process.Start(psi);
+            using (ManagementClass processes = new ManagementClass("Win32_Process"))
+            using (ManagementClass startupClass = new ManagementClass("Win32_ProcessStartup"))
+            {
+                ManagementObject startup = startupClass.CreateInstance();
+                startup["ShowWindow"] = (ushort)0;
+                ManagementBaseObject input = processes.GetMethodParameters("Create");
+                input["CommandLine"] = "\"" + Application.ExecutablePath + "\" " + arguments;
+                input["CurrentDirectory"] = Path.GetDirectoryName(Application.ExecutablePath);
+                input["ProcessStartupInformation"] = startup;
+                ManagementBaseObject output = processes.InvokeMethod("Create", input, null);
+                uint result = Convert.ToUInt32(output["ReturnValue"]);
+                if (result != 0) throw new Exception("the test could not be started (Win32_Process.Create returned " + result + ")");
+                return Process.GetProcessById(Convert.ToInt32(output["ProcessId"]));
+            }
         }
 
         public void Stop(int pid) { WorkerStatus.RequestStop(pid); }
+        public void Kill(int pid) { try { Process.GetProcessById(pid).Kill(); } catch { } }
         public TestedDrive Tested(FlashDrive d) { return Catalog.LastLowLevel(d); }
-        public void Forget() { diskCache.Clear(); }
+        public LastTest Last(FlashDrive d) { return Catalog.Last(d); }
+        public void Forget() { lock (diskCache) diskCache.Clear(); }      // the window scans on another thread
         public void DeleteHalfDone(DeviceRow d) { Directory.Delete(d.Drive.TestDir, true); }
         public void ForgetLowLevel(DeviceRow d) { LowLevelState.Delete(d.Drive.PnpId, d.Drive.DiskSize); }
         public string LogFile() { return File.Exists(Paths.Log) ? Paths.Log : Paths.DataDir; }
@@ -283,7 +306,10 @@ namespace MyFlashTest
         }
 
         public void Stop(int pid) { foreach (Worker w in workers.Where(x => x.Pid == pid)) w.StopAsked = true; }
+        public void Kill(int pid) { Stop(pid); }
         public TestedDrive Tested(FlashDrive d) { TestedDrive t; return tested.TryGetValue(d.Serial, out t) ? t : null; }
+        readonly Dictionary<string, LastTest> lastTests = new Dictionary<string, LastTest>();
+        public LastTest Last(FlashDrive d) { LastTest t; return lastTests.TryGetValue(d.Serial, out t) ? t : null; }
         public void Forget() { }
         public void DeleteHalfDone(DeviceRow d) { }
         public void ForgetLowLevel(DeviceRow d) { foreach (Disk k in disks.Where(x => x.D.PnpId == d.Drive.PnpId)) k.Half = null; }
@@ -306,6 +332,7 @@ namespace MyFlashTest
         {
             catalog.Add(string.Join(";", new object[] { DateTime.Now.ToString("yyyy-MM-dd HH.mm.ss"), test, verdict, k.D.Model, k.D.VidPid, k.D.Serial, k.D.SizeMB, goodMB, notes }
                 .Select(v => "\"" + Convert.ToString(v).Replace("\"", "\"\"") + "\"")));
+            lastTests[k.D.Serial] = new LastTest { Date = DateTime.Now, Kind = test, Result = notes };
         }
 
         public List<Dictionary<string, object>> Statuses()

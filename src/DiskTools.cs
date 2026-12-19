@@ -96,6 +96,7 @@ namespace MyFlashTest
             if (d.IsSystem) throw new Exception("disk " + diskNumber + " is the system disk. Stopping.");
             if (pnpId != null && (d.PnpId != pnpId || d.DiskSize != size))
                 throw new Exception("disk " + diskNumber + " is not the same drive any more (unplugged or another one plugged in?). Stopping.");
+            d.RefuseIfReadOnly();
             return d;
         }
 
@@ -129,7 +130,7 @@ namespace MyFlashTest
         public long FirstWriteError = -1, FirstBad = -1, BadMB, FoundInFirstBad = -1;
         public double WriteSeconds, ReadSeconds;
         public double TotalSeconds;          // the whole test so far, every run of it
-        public bool LimitedByUser, Paused;   // Paused: stopped by the user, it does not resume by itself
+        public bool LimitedByUser, Paused;   // Paused: stopped by the user, or the drive stopped answering: it does not resume by itself
 
         public bool HalfDone { get { return Phase == "write" || Phase == "read"; } }
 
@@ -169,7 +170,11 @@ namespace MyFlashTest
         public Action<string> Log = delegate { };
         public Action<string, int, int> Progress = delegate { };
         public Func<bool> Cancelled = delegate { return false; };
-        public int MaxSamples = 1024;
+        // The probe is there to catch a fake fast, so the fill does not write beyond its real capacity; the exact
+        // boundary is the fill's job. On cheap drives each small scattered write costs 1-3 s (the drive rewrites one of
+        // its internal blocks): 1024 points took up to 41 minutes, 128 take a few. A regular stride on purpose: fakes
+        // wrap around at round sizes, so a write beyond the capacity lands exactly on another point.
+        public int MaxSamples = 128;
         public long SimulateCapacity = 0;   // testing only: pretend the disk wraps around beyond this many bytes
         public long MaxBytes = 0;           // write only below this many bytes (0 = the whole disk)
         public bool Restart;                // throw away a half-done test of this drive instead of going on with it
@@ -184,7 +189,21 @@ namespace MyFlashTest
         Stopwatch timer;
         double earlierSeconds;               // the time of the runs before this one, when it goes on with a test
 
-        void SaveState() { state.TotalSeconds = earlierSeconds + timer.Elapsed.TotalSeconds; state.Save(); }
+        void SaveState() { lock (stateLock) { state.TotalSeconds = earlierSeconds + timer.Elapsed.TotalSeconds; state.Save(); } }
+        readonly object stateLock = new object();   // the state is also saved by the watch on a drive that stopped answering
+        bool stateDone;                             // the state file was deleted: the test is over
+
+        // A drive that stops answering in the middle of a write holds the test inside Windows. Should the test end
+        // there (killed, PC restarted), it must not go on by itself as soon as the drive is back: it waits for the user.
+        void StuckChanged(bool stuck)
+        {
+            lock (stateLock)
+            {
+                if (stateDone || state == null || !state.HalfDone) return;
+                state.Paused = stuck;
+                SaveState();
+            }
+        }
         const int Size = QuickPattern.Size;
         const long MB = 1L << 20;
         const int HangErrors = 8;            // this many errors in a row: the drive stopped working
@@ -238,7 +257,7 @@ namespace MyFlashTest
 
             PnpId = d.PnpId; DiskSize = d.DiskSize;
             locks = VolumeLock.LockDisk(DiskNumber);
-            KeepAwake awake = new KeepAwake();
+            KeepAwake awake = new KeepAwake(StuckChanged);
             timer = Stopwatch.StartNew();
             earlierSeconds = resume ? state.TotalSeconds : 0;
             string notes = "";
@@ -305,7 +324,7 @@ namespace MyFlashTest
                     Verdict += hangNote;
                     // done: the progress goes away; where the drive stopped working stays, for the next test
                     if (state.HangLimit > 0) { state.Phase = "hung"; SaveState(); }
-                    else LowLevelState.Delete(d.PnpId, d.DiskSize);
+                    else lock (stateLock) { stateDone = true; LowLevelState.Delete(d.PnpId, d.DiskSize); }
                 }
 
                 // clean start of the disk, so Windows sees an empty disk and not our test data
@@ -548,10 +567,14 @@ namespace MyFlashTest
 
         T Again<T>(Func<T> operation, Action reopen, Action<string> say)
         {
+            Stopwatch took = Stopwatch.StartNew();
             try { return operation(); }
             catch (Exception e)
             {
                 if (Cancelled()) throw new OperationCanceledException();
+                // a drive that hangs on one operation for minutes and then drops off the bus is faulty, not unplugged
+                if (took.Elapsed.TotalSeconds >= 60)
+                    say(string.Format("   The drive did not answer for {0}, then failed: it is probably FAULTY", Duration(took.Elapsed.TotalSeconds)));
                 say("   Error: " + Errors.Text(e) + ". Opening the drive again and repeating");
                 WaitForDrive(say);
                 reopen();
@@ -626,8 +649,14 @@ namespace MyFlashTest
                 {
                     string output = p.StandardOutput.ReadToEnd();
                     p.WaitForExit();
-                    foreach (string line in output.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
-                        if (line.Trim() != "" && !line.StartsWith("Microsoft DiskPart") && !line.StartsWith("Copyright") && !line.StartsWith("On computer")) say("  " + line.Trim());
+                    string previous = "";
+                    foreach (string raw in output.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string line = raw.Trim();
+                        if (line == "" || line == previous) continue;      // diskpart repeats its progress line many times
+                        previous = line;
+                        if (!line.StartsWith("Microsoft DiskPart") && !line.StartsWith("Copyright") && !line.StartsWith("On computer")) say("  " + line);
+                    }
                     if (p.ExitCode != 0) throw new Exception("diskpart failed (exit code " + p.ExitCode + ")");
                 }
             }

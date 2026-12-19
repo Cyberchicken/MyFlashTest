@@ -1,6 +1,7 @@
 ﻿// MyFlashTest: finds fake and faulty USB flash drives and memory cards.
 // No arguments: the window. With arguments: one test, as a worker of the window or from the command line.
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
@@ -22,7 +23,7 @@ namespace MyFlashTest
             "                                    a half-done test goes on unless --restart (testing: --max-mb N --simulate-fake-mb R)\r\n" +
             "  MyFlashTest format N MB|all exFAT|FAT32|NTFS LABEL --yes-erase\r\n\r\n" +
             "  MyFlashTest --demo               the window with made-up drives and fast made-up tests: nothing is written\r\n\r\n" +
-            "Exit codes: 0 done, 1 error, 2 stopped (can be resumed), 3 already running.";
+            "Exit codes: 0 done, 1 error, 2 stopped (can be resumed), 3 already running.\r\n\r\n" + Cli.Usage;
 
         static int Option(string[] args, string name) { return Array.FindIndex(args, a => a.ToLowerInvariant() == name); }
 
@@ -66,10 +67,31 @@ namespace MyFlashTest
 
         // lowlevel N --yes-erase [--restart] [--max-mb N] [--simulate-fake-mb R] [--format-after FS LABEL]
         // A half-done test of the drive goes on, unless --restart.
+        static bool OtherLowLevelRunning(string pnpId)
+        {
+            int me = System.Diagnostics.Process.GetCurrentProcess().Id;
+            foreach (string f in WorkerStatus.StatusFiles())
+            {
+                Dictionary<string, object> s;
+                try { s = Json.Read<Dictionary<string, object>>(System.IO.File.ReadAllText(f)); } catch { continue; }
+                object kind, pnp, pid, ended;
+                if (!s.TryGetValue("Kind", out kind) || Convert.ToString(kind) != "low-level") continue;
+                if (!s.TryGetValue("PnpId", out pnp) || Convert.ToString(pnp) != pnpId) continue;
+                if (!s.TryGetValue("Pid", out pid) || Convert.ToInt32(pid) == me) continue;
+                if (s.TryGetValue("Ended", out ended) && Convert.ToBoolean(ended)) continue;
+                if (WorkerStatus.Running(Convert.ToInt32(pid))) return true;
+            }
+            return false;
+        }
+
         static int LowLevel(FlashDrive d, string[] args, WorkerStatus status)
         {
             Mutex one = TestMutex.TryLock("lowlevel-" + Paths.SafeName(d.PnpId).Replace("\\", "_"));
-            if (one == null)
+            // the lock may be held by a test that was ended while stuck in a write: Windows keeps that process
+            // (and its lock) until the write returns. Only a test that is really running counts.
+            if (one == null && !OtherLowLevelRunning(d.PnpId))
+                Console.WriteLine("The previous test of this drive is stuck inside Windows: going on without it");
+            else if (one == null)
             {
                 status["Result"] = "NOT STARTED: a low-level test of this drive is already running"; status["Ended"] = true; status.Save();
                 Console.WriteLine(status["Result"]);
@@ -127,6 +149,28 @@ namespace MyFlashTest
             return text;
         }
 
+        // To the Recycle Bin, when the window opens: copies of the program renamed to update it while a test was
+        // running from it (MyFlashTest.old1.exe...), and the status files that older versions kept next to it.
+        // A file still in use stays for the next time.
+        static void TrashLeftovers()
+        {
+            List<string> files = new List<string>();
+            try
+            {
+                files.AddRange(System.IO.Directory.GetFiles(Paths.ProgramDir, "MyFlashTest.old*.exe"));
+                files.AddRange(System.IO.Directory.GetFiles(Paths.DataDir, "~MyFlashTest " + Paths.Machine + " *.tmp"));
+            }
+            catch { return; }
+            foreach (string f in files)
+            {
+                // the Recycle Bin shows a dialog for a file in use: it is tried here first, quietly
+                try { using (new System.IO.FileStream(f, System.IO.FileMode.Open, System.IO.FileAccess.ReadWrite, System.IO.FileShare.None)) { } }
+                catch { continue; }
+                try { Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(f, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin, Microsoft.VisualBasic.FileIO.UICancelOption.DoNothing); }
+                catch { }
+            }
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -141,16 +185,18 @@ namespace MyFlashTest
                 EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-show");
                 if (!first) { show.Set(); return 0; }
                 GC.KeepAlive(window);
+                if (!demo) TrashLeftovers();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new MainForm(demo ? (IDrives)new DemoDrives() : new RealDrives(), show));
                 return 0;
             }
-            Native.AttachConsole(-1);          // show output when started from a console
-            Console.WriteLine();
+            // the .exe has no console of its own: it shows its output in the one it was started from (the .com has one)
+            if (!Native.OutputRedirected() && Native.AttachConsole(-1)) Console.WriteLine();
             try
             {
                 string kind = args[0].ToLowerInvariant();
+                if (Cli.Commands.Contains(kind)) return Cli.Run(args);
                 if (kind == "lowlevel" || kind == "format") return DiskCommand(args);
                 if (args.Length < 2 || (kind != "quick" && kind != "full")) { Console.WriteLine(Usage); return 1; }
                 if (kind == "full")
@@ -188,6 +234,10 @@ namespace MyFlashTest
             {
                 Console.WriteLine("ERROR: " + Errors.Text(e));
                 return 1;
+            }
+            finally
+            {
+                if (WorkerStatus.Current != null) WorkerStatus.Current.Discard();
             }
         }
     }

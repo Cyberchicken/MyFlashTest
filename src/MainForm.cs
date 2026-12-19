@@ -14,14 +14,6 @@ using System.Windows.Forms;
 
 namespace MyFlashTest
 {
-    class RowView
-    {
-        public string State = "", Progress = "", Speed = "", Result = "", ResultKind = "";
-        public double Percent = -1;
-        public Dictionary<string, object> Live, Last;
-        public List<string> Lines = new List<string>();
-    }
-
     // What the program advises for the selected drive.
     class Advice
     {
@@ -80,7 +72,7 @@ namespace MyFlashTest
 
             list.View = View.Details; list.FullRowSelect = true; list.MultiSelect = false; list.HideSelection = false;
             list.Dock = DockStyle.Fill;
-            list.Columns.Add("Drive", 56); list.Columns.Add("Name", 130); list.Columns.Add("Size", 64); list.Columns.Add("State", 180);
+            list.Columns.Add("Drive", 40); list.Columns.Add("Disk", 38); list.Columns.Add("Name", 130); list.Columns.Add("Size", 64); list.Columns.Add("State", 158);
             list.SelectedIndexChanged += delegate { ShowSelected(); };
             // taller rows: an empty image list sets their height
             ImageList rowHeight = new ImageList(); rowHeight.ImageSize = new Size(1, 32); list.SmallImageList = rowHeight;
@@ -125,9 +117,7 @@ namespace MyFlashTest
             };
             Shown += delegate
             {
-                RefreshView(true);
-                if (list.Items.Count > 0) list.Items[0].Selected = true;
-                ShowSelected();
+                RefreshView(true);      // the first scan selects the first row when it is done
                 timer.Start();
             };
             FormClosing += OnClosing;
@@ -234,7 +224,7 @@ namespace MyFlashTest
             public int Compare(object x, object y)
             {
                 ListViewItem a = (ListViewItem)x, b = (ListViewItem)y;
-                int r = Column == 2 ? ((DeviceRow)a.Tag).Drive.DiskSize.CompareTo(((DeviceRow)b.Tag).Drive.DiskSize) : Natural(a.SubItems[Column].Text, b.SubItems[Column].Text);
+                int r = Column == 3 ? ((DeviceRow)a.Tag).Drive.DiskSize.CompareTo(((DeviceRow)b.Tag).Drive.DiskSize) : Natural(a.SubItems[Column].Text, b.SubItems[Column].Text);
                 if (r == 0) r = Natural(a.Name, b.Name);
                 return Descending ? -r : r;
             }
@@ -260,119 +250,68 @@ namespace MyFlashTest
         static Label Caption(string text) { Label l = new Label(); l.Text = text; l.AutoSize = true; l.Margin = new Padding(3, 6, 6, 3); return l; }
         static Label Rule() { Label l = new Label(); l.BorderStyle = BorderStyle.Fixed3D; l.AutoSize = false; l.Height = 2; l.Width = 400; l.Margin = new Padding(3, 6, 3, 6); return l; }
 
-        // --- data ---------------------------------------------------------------------------
-        static object Get(Dictionary<string, object> d, string k) { object v; return d != null && d.TryGetValue(k, out v) ? v : null; }
-        static string Str(Dictionary<string, object> d, string k) { return Convert.ToString(Get(d, k) ?? ""); }
-        static double Num(Dictionary<string, object> d, string k) { object v = Get(d, k); return v == null ? 0 : Convert.ToDouble(v); }
-
-        static string FormatMB(double mb) { return mb >= 1024 ? string.Format("{0:N1} GB", mb / 1024) : string.Format("{0:N0} MB", mb); }
-        static string FormatEta(double seconds)
-        {
-            if (seconds <= 0 || double.IsInfinity(seconds) || double.IsNaN(seconds)) return "";
-            TimeSpan t = TimeSpan.FromSeconds(seconds);
-            return t.TotalHours >= 1 ? string.Format("{0}h {1:D2}m", (int)t.TotalHours, t.Minutes) : string.Format("{0}m {1:D2}s", t.Minutes, t.Seconds);
-        }
-        static readonly Dictionary<string, string> phaseNames = new Dictionary<string, string> { { "write", "writing" }, { "verify", "verifying" }, { "done", "result to be written" } };
-
-        // the partition's end in MB: what the volume covers of the disk
-        static long PartitionEndMB(FlashDrive f) { return (f.PartitionOffset + f.PartitionSize) >> 20; }
-        // formatted beyond the capacity that holds data (1 MB of slack for the partition's start)
-        static bool TooBig(DeviceRow d) { return d.Tested != null && d.Drive.Letter != "" && PartitionEndMB(d.Drive) > d.Tested.GoodMB + 1; }
-
-        RowView MakeView(DeviceRow dev, List<Dictionary<string, object>> statuses, List<string> currentLetters)
-        {
-            string letter = dev.Drive.Letter;
-            // same device (PnpId) and same letter; if the test's letter is gone (drive plugged in again) the device is enough.
-            // The low-level test and the format have no letter: they belong to every volume of their disk.
-            List<Dictionary<string, object>> mine = statuses.Where(s =>
-            {
-                string sl = Str(s, "Letter"), pnp = Str(s, "PnpId");
-                if (pnp != "") return pnp == dev.Drive.PnpId && (sl == letter || sl == "" || !currentLetters.Contains(sl));
-                return letter != "" && sl == letter;
-            }).OrderByDescending(s => (DateTime)s["FileTime"]).ToList();
-            RowView v = new RowView();
-            v.Live = mine.FirstOrDefault(s => (bool)s["Alive"]);
-            // last real result (not 'stopped' nor a process that died halfway: the state says those)
-            v.Last = mine.FirstOrDefault(s => !(bool)s["Alive"] && Convert.ToBoolean(Get(s, "Ended") ?? false) && !Str(s, "Result").StartsWith("STOPPED"));
-            if (v.Last != null)
-            {
-                v.Result = Str(v.Last, "Result"); v.ResultKind = Str(v.Last, "Kind");
-                if (Get(v.Last, "WriteMBs") != null) v.Speed = string.Format("write {0:N1} MB/s, read {1:N1} MB/s", Num(v.Last, "WriteMBs"), Num(v.Last, "ReadMBs"));
-            }
-            Dictionary<string, object> latest = v.Live ?? mine.FirstOrDefault();
-            IEnumerable lines = Get(latest, "Lines") as IEnumerable;
-            if (lines != null) foreach (object o in lines) v.Lines.Add(Convert.ToString(o));
-
-            if (!dev.Media) { v.State = "no card"; return v; }
-            if (v.Live != null)
-            {
-                string kind = Str(v.Live, "Kind"), phase = Str(v.Live, "Phase"), message = Str(v.Live, "Message");
-                double done = Num(v.Live, "DoneMB"), total = Num(v.Live, "TotalMB"), mbs = Num(v.Live, "MBs");
-                v.State = kind + ": " + phase;
-                if (total > 0)
-                {
-                    v.Percent = done / total;
-                    v.State += string.Format(" {0:N0}%", 100 * v.Percent);
-                }
-                if (message != "") v.Progress = message;
-                else if (total > 0) v.Progress = kind == "quick" ? string.Format("{0} / {1} points", done, total) : string.Format("{0} / {1}", FormatMB(done), FormatMB(total));
-                v.Speed = "";
-                if (mbs > 0)
-                {
-                    v.Speed = string.Format("{0:N1} MB/s", mbs);
-                    // full test while writing: the whole read-back is still to come (estimated at the same speed)
-                    double left = (total - done) / mbs;
-                    if (kind == "full" && phase == "writing") left += total / mbs;
-                    string eta = FormatEta(left);
-                    if (eta != "") v.Speed += ", " + eta + " left";
-                }
-                return v;
-            }
-            LowLevelState low = dev.LowLevel;
-            if (low != null && low.HalfDone)
-            {
-                v.State = "low-level half done" + (low.Paused ? ", stopped" : "");
-                v.Progress = string.Format("Stopped while {0}: {1:N0} of {2:N0} MB", low.Phase == "write" ? "writing" : "reading", low.NextBlock, low.Blocks);
-                v.Percent = low.Blocks > 0 ? (double)low.NextBlock / low.Blocks : -1;
-                return v;
-            }
-            if (dev.State != null)
-            {
-                FullState s = dev.State;
-                long files = s.Phase == "verify" ? s.FilesVerified : s.FilesWritten;
-                long done = Math.Min(files * s.FileMB, s.TotalBlocks);
-                v.State = "full test half done" + (s.Paused ? ", stopped" : "");
-                string pn; phaseNames.TryGetValue(s.Phase ?? "", out pn);
-                v.Progress = string.Format("Stopped while {0}: {1} of {2}", pn, FormatMB(done), FormatMB(s.TotalBlocks));
-                v.Percent = s.TotalBlocks > 0 ? (double)done / s.TotalBlocks : -1;
-                return v;
-            }
-            TestedDrive t = dev.Tested;
-            if (v.Result.StartsWith("ERROR") || v.Result.StartsWith("NOT STARTED")) v.State = "error";
-            else if (TooBig(dev)) v.State = string.Format("{0}: format to {1:N0} MB", t.Verdict, t.GoodMB);
-            else if (t != null) v.State = t.Verdict == "OK" ? "OK" : string.Format("{0}, {1} real", t.Verdict, FormatMB(t.GoodMB));
-            else if (v.Result.StartsWith("OK") && (v.ResultKind == "quick" || v.ResultKind == "full")) v.State = "OK (free space)";
-            else if (v.Result.StartsWith("FAKE") || v.Result.StartsWith("FAULTY")) v.State = "FAKE OR FAULTY";
-            else if (letter == "") v.State = "no partition";
-            else if (!dev.Drive.Readable) v.State = "file system not readable";
-            else v.State = dev.Empty ? "empty, not tested" : "has files, not tested";
-            return v;
-        }
-
+        // --- data: in Views.cs, shared with the command line ---
+        static object Get(Dictionary<string, object> d, string k) { return RowViews.Get(d, k); }
+        static string Str(Dictionary<string, object> d, string k) { return RowViews.Str(d, k); }
+        static double Num(Dictionary<string, object> d, string k) { return RowViews.Num(d, k); }
+        static string FormatMB(double mb) { return RowViews.FormatMB(mb); }
+        static long PartitionEndMB(FlashDrive f) { return RowViews.PartitionEndMB(f); }
+        static bool TooBig(DeviceRow d) { return RowViews.TooBig(d); }
+        // Asking Windows for the disks can take a minute when a drive is busy with a slow write: it is done on another
+        // thread, so the window keeps answering and shows the last list until the new one comes.
+        bool scanning, firstScanDone;
         void RefreshView(bool rescan)
         {
-            if (rescan)
+            if (rescan) StartScan();
+            ShowView(false);
+        }
+
+        void StartScan()
+        {
+            if (scanning) return;
+            if (drives.Demo)    // made-up drives: instant, and their state is not made for other threads
             {
-                devices = drives.Scan();
-                foreach (DeviceRow d in devices) if (d.Media) d.Tested = drives.Tested(d.Drive);
+                List<DeviceRow> demoRows = drives.Scan();
+                foreach (DeviceRow d in demoRows) if (d.Media) { d.Tested = drives.Tested(d.Drive); d.Last = drives.Last(d.Drive); }
+                ScanDone(demoRows, null);
+                return;
             }
+            scanning = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                List<DeviceRow> rows = null; Exception error = null;
+                try
+                {
+                    rows = drives.Scan();
+                    foreach (DeviceRow d in rows) if (d.Media) { d.Tested = drives.Tested(d.Drive); d.Last = drives.Last(d.Drive); }
+                }
+                catch (Exception e) { error = e; }
+                try { BeginInvoke(new Action(delegate { ScanDone(rows, error); })); } catch { }    // the window was closed
+            });
+        }
+
+        void ScanDone(List<DeviceRow> rows, Exception error)
+        {
+            scanning = false;
+            if (error != null) { statusLine.Text = "Refresh error: " + error.Message; return; }
+            devices = rows;
+            try { ShowView(true); } catch (Exception e) { statusLine.Text = "Refresh error: " + e.Message; }
+            if (!firstScanDone)
+            {
+                firstScanDone = true;
+                if (list.Items.Count > 0 && list.SelectedItems.Count == 0) list.Items[0].Selected = true;
+                ShowSelected();
+            }
+        }
+
+        void ShowView(bool freshScan)
+        {
             List<Dictionary<string, object>> statuses = drives.Statuses();
             WarnCatalogBusy(drives.CatalogBusy);
-            List<string> currentLetters = devices.Select(d => d.Drive.Letter).Where(l => l != "").ToList();
-            views = devices.ToDictionary(d => d.Key, d => MakeView(d, statuses, currentLetters));
+            views = RowViews.MakeAll(devices, statuses);
 
             // automatic resume of half-done full tests
-            if (autoResume.Checked && rescan)
+            if (autoResume.Checked && freshScan)
             {
                 foreach (DeviceRow d in devices)
                 {
@@ -406,7 +345,7 @@ namespace MyFlashTest
             {
                 RowView v = views[d.Key];
                 string name = d.Drive.Label != "" ? d.Drive.Label : d.Drive.Model;
-                string[] texts = { d.Key, name, d.Drive.DiskSize > 0 ? FormatMB(d.Drive.SizeMB) : "", v.State };
+                string[] texts = { d.Key.StartsWith("disk") ? "" : d.Key, d.Drive.DiskNumber >= 0 ? d.Drive.DiskNumber.ToString() : "", name, d.Drive.DiskSize > 0 ? FormatMB(d.Drive.SizeMB) : "", v.State };
                 ListViewItem item = list.Items[d.Key];
                 if (item == null)
                 {
@@ -464,7 +403,7 @@ namespace MyFlashTest
             ShowAdvice(Advise(d, v));
 
             progress.Visible = v.Percent >= 0;
-            if (v.Percent >= 0) SetBar(v.Live != null ? PBST_NORMAL : PBST_PAUSED, Math.Max(0, Math.Min(1000, (int)(v.Percent * 1000))));
+            if (v.Percent >= 0) SetBar(v.Live != null && !v.Stuck ? PBST_NORMAL : PBST_PAUSED, Math.Max(0, Math.Min(1000, (int)(v.Percent * 1000))));
             progressText.Text = v.Live != null || d.State != null || (d.LowLevel != null && d.LowLevel.HalfDone) ? string.Join("   ", new[] { v.Progress, v.Speed }.Where(s => s != "")) : "";
             string lines = string.Join("\r\n", v.Lines);
             if (linesText.Text != lines) linesText.Text = lines;      // only when it changes: a selection stays
@@ -549,32 +488,7 @@ namespace MyFlashTest
             factsArea.Height = Math.Max(facts.Height, filesBox.Visible ? filesBox.Bottom + 2 : 0);
         }
 
-        List<string> Facts(DeviceRow d, RowView v)
-        {
-            FlashDrive f = d.Drive;
-            List<string> lines = new List<string>();
-            lines.Add(f.Model + ", USB " + (f.VidPid != "" ? f.VidPid : "?") + (f.Serial != "" ? ", serial " + f.Serial : ", no serial"));
-            if (!d.Media) return lines;
-            lines.Add("Declared " + FormatMB(f.SizeMB));
-            if (f.Letter == "") lines.Add("No partition");
-            else if (!f.Readable) lines.Add("Partition of " + FormatMB(PartitionEndMB(f)) + ", file system not readable");
-            else
-            {
-                lines.Add(string.Format("{0}, {1}, {2} used{3}", f.FileSystem, FormatMB(f.VolumeSize >> 20), FormatMB((f.VolumeSize - f.VolumeFree) >> 20), d.Empty ? ", empty" : ""));
-            }
-            TestedDrive t = d.Tested;
-            if (t != null)
-            {
-                string what = t.Verdict == "OK" ? "OK, all of it holds data" : string.Format("{0}, only {1:N0} MB hold data", t.Verdict, t.GoodMB);
-                lines.Add("Tested on " + t.Date.ToString("d MMM yyyy", CultureInfo.InvariantCulture) + ": " + what);
-            }
-            else if (d.LowLevel == null || !d.LowLevel.HalfDone) lines.Add("Never tested low-level");
-            if (d.LowLevel != null && d.LowLevel.Phase == "hung")
-                lines.Add(string.Format("Last low-level test: it stopped working at {0:N0} MB; the next one writes only below", d.LowLevel.HangLimit >> 20));
-            if (v.Live == null && v.Result != "" && (v.ResultKind == "quick" || v.ResultKind == "full"))
-                lines.Add("Last " + v.ResultKind + " test: " + v.Result + (v.Speed != "" ? " (" + v.Speed + ")" : ""));
-            return lines;
-        }
+        static List<string> Facts(DeviceRow d, RowView v) { return RowViews.Facts(d, v); }
 
         const string TimeNote = "It takes about an hour every 20 GB that hold data.";
 
@@ -586,6 +500,13 @@ namespace MyFlashTest
             if (v.Live != null)
             {
                 string kind = Str(v.Live, "Kind");
+                if (v.Stuck)
+                {
+                    a.Text = string.Format("The {0} test has not moved since {1:HH:mm}: Windows is waiting for the drive, which does not answer. " +
+                        "Stop ends the test (what is done is kept); then unplug the drive and plug it back in.", kind, v.StuckSince);
+                    a.Main = "Stop"; a.MainAction = delegate { StopTest(d); };
+                    return a;
+                }
                 if (kind == "format") { a.Text = "Formatting: it takes a few seconds."; return a; }
                 a.Text = kind == "full" ? "The full test is running. You can stop it and resume it later."
                     : kind == "low-level" ? "The low-level test is running. If you stop it, it can go on later from where it is."
@@ -594,6 +515,8 @@ namespace MyFlashTest
                 return a;
             }
             if (DiskBusy(d, true)) { a.Text = "A test is running on another volume of this disk."; return a; }
+            // no test and no format can write on it: no buttons that would only end in an error
+            if (f.ReadOnly) { a.Text = FlashDrive.ReadOnlyText + " Nothing can be tested or formatted on it."; return a; }
             LowLevelState low = d.LowLevel;
             if (low != null && low.HalfDone)
             {
@@ -846,8 +769,9 @@ namespace MyFlashTest
             RowView v = views[d.Key];
             if (v.Live != null)
             {
-                drives.Stop(Convert.ToInt32(v.Live["Pid"]));
-                statusLine.Text = "Stopping " + d.Key + ": it stops within a few seconds.";
+                int pid = Convert.ToInt32(v.Live["Pid"]);
+                if (v.Stuck) { drives.Kill(pid); statusLine.Text = "Stopped " + d.Key + ": unplug it and plug it back in, then Resume."; }
+                else { drives.Stop(pid); statusLine.Text = "Stopping " + d.Key + ": it stops within a few seconds."; }
             }
             else if (d.State != null && !d.State.Paused)
             {

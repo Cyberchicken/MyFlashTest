@@ -31,7 +31,7 @@ For every drive the window says what it knows (size, file system, the files on i
 
 ### Results
 
-- A catalog, one line per test (CSV, opens in Excel), and a detailed log, both next to the program, named after the computer: the folder can be shared by several computers through a cloud folder.
+- A catalog, one line per test (CSV, opens in Excel), and a detailed log, both next to the program, named after the computer: the folder can be shared by several computers through a cloud folder. If that folder is read-only, they go to %LOCALAPPDATA%\MyFlashTest. Running tests talk to the window through small status files in %LOCALAPPDATA%\MyFlashTest\status, deleted when the test ends.
 - The serial number and the USB VID:PID of every drive are recorded, so a drive is recognised the next time.
 
 ## Download and run
@@ -62,6 +62,22 @@ MyFlashTest --demo               the window with made-up drives
 ```
 
 `MyFlashTest /?` lists all the options. Exit codes: 0 done, 1 error, 2 stopped (can be resumed), 3 already running.
+
+### Following and controlling the tests
+
+The window is only a view: every test runs as a process of its own. The command line can see and control the same tests, whether they were started here or from the window (which shows what happens, if it is open). This is also how a script or an AI agent can drive the program without the window.
+
+```
+MyFlashTest list [--json]        the drives and their state, as in the window
+MyFlashTest report F [--json]    one drive: facts, files, state, the test running, its last lines
+MyFlashTest start quick F:       any test above, in the background: returns at once
+MyFlashTest stop F               stops the test on F (a test that no longer answers is ended)
+MyFlashTest resume F             goes on with the half-done test of F
+```
+
+F is a drive letter (`F` or `F:`) or a disk number (`8`).
+
+MyFlashTest is a window program, and a prompt does not wait for those: typed by hand, the answer shows up after the prompt. A script that wants to wait for the answer and read it reads its output, and then the program writes there and is waited for: `cmd /c MyFlashTest list --json`, or in PowerShell `MyFlashTest list --json | Out-String`.
 
 ## Limits
 

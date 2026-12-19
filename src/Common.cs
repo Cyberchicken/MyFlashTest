@@ -14,27 +14,35 @@ namespace MyFlashTest
 {
     static class Paths
     {
-        // Everything lives next to the program, in files named after the machine: the folder may be shared by
-        // several machines through a cloud folder. If the program's folder is read-only, in the temp folder.
+        // The log, the catalog and the half-done tests live next to the program, in files named after the machine:
+        // the folder may be shared by several machines through a cloud folder. If the program's folder is read-only
+        // (a CD, a write-protected drive), in the user's local application data, which no cleaner empties.
+        public static readonly string ProgramDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        static readonly string LocalDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFlashTest");
         public static readonly string DataDir = ChooseDataDir();
         public static readonly string Machine = SafeName(Environment.MachineName);
         public static string Log { get { return Path.Combine(DataDir, "MyFlashTest " + Machine + ".log"); } }
         public static string Catalog { get { return Path.Combine(DataDir, "MyFlashTest catalog " + Machine + ".csv"); } }
-        // Status of a running test, read by the GUI. Rewritten every second: named ~*.tmp, which Dropbox never
-        // syncs (its rule for the temporary files of Office), so the cloud folder stays quiet.
-        public static string StatusFile(int pid) { return Path.Combine(DataDir, "~MyFlashTest " + Machine + " " + pid + ".tmp"); }
-        public static string StatusPattern { get { return "~MyFlashTest " + Machine + " *.tmp"; } }
+        // Status of a running test, read by the GUI: a message between the two, rewritten every second and deleted
+        // when the test ends (the result stays in the catalog and the log). Not in %TEMP%: the tests are started
+        // through WMI, which may give them another %TEMP% than the window's.
+        public static readonly string StatusDir = Path.Combine(LocalDir, "status");
+        public static string StatusFile(int pid) { return Path.Combine(StatusDir, "test " + pid + ".json"); }
+        public const string StatusPattern = "test *.json";
         static string ChooseDataDir()
         {
-            string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
             try
             {
-                string probe = Path.Combine(dir, "write test " + Guid.NewGuid().ToString("N") + ".tmp");
+                string probe = Path.Combine(ProgramDir, "write test " + Guid.NewGuid().ToString("N") + ".tmp");
                 File.WriteAllText(probe, "");
                 File.Delete(probe);
-                return dir;
+                return ProgramDir;
             }
-            catch { return Path.Combine(Path.GetTempPath(), "MyFlashTest"); }
+            catch
+            {
+                Directory.CreateDirectory(LocalDir);
+                return LocalDir;
+            }
         }
         public const string TestDirName = "MyFlashTest";                             // test folder on the drive under test
 
@@ -105,8 +113,21 @@ namespace MyFlashTest
             int pid = Process.GetCurrentProcess().Id;
             Values["Pid"] = pid;
             Values["Updated"] = DateTime.Now.ToString("s");
+            KeepAwake.Progress();
             string json = Json.Write(Values);
+            try { Directory.CreateDirectory(Paths.StatusDir); } catch { }
             Retry.Run(delegate { File.WriteAllText(Paths.StatusFile(pid), json, Encoding.UTF8); }, 20, 50);
+        }
+
+        // The test is over: its result is in the catalog and the log, the status file goes away. An error is not in
+        // the catalog: its status stays for the window to show (the window deletes it after two days).
+        public void Discard()
+        {
+            bool ended = Values.ContainsKey("Ended") && Convert.ToBoolean(Values["Ended"]);
+            string result = Convert.ToString(this["Result"] ?? "");
+            if (!ended || result.StartsWith("ERROR") || result.StartsWith("NOT STARTED")) return;
+            int pid = Process.GetCurrentProcess().Id;
+            Retry.Run(delegate { File.Delete(Paths.StatusFile(pid)); }, 20, 50);
         }
 
         // The last lines of the test's log, for the window.
@@ -120,7 +141,17 @@ namespace MyFlashTest
         }
         public const int LineCount = 4;
 
-        public static IEnumerable<string> StatusFiles() { return Directory.GetFiles(Paths.DataDir, Paths.StatusPattern); }
+        // A worker process that is running. A process killed while Windows is stuck in one of its writes stays
+        // listed, with HasExited true, until the write ends (maybe never): it does not count.
+        public static bool Running(int pid)
+        {
+            Process p;
+            try { p = Process.GetProcessById(pid); } catch { return false; }
+            if (!p.ProcessName.Equals("MyFlashTest", StringComparison.OrdinalIgnoreCase)) return false;
+            try { return !p.HasExited; } catch { return true; }
+        }
+
+        public static IEnumerable<string> StatusFiles() { return Directory.Exists(Paths.StatusDir) ? Directory.GetFiles(Paths.StatusDir, Paths.StatusPattern) : new string[0]; }
 
         static string StopEventName(int pid) { return "Global\\MyFlashTest-stop-" + pid; }
         static EventWaitHandle stopEvent;
@@ -151,17 +182,25 @@ namespace MyFlashTest
         public long GoodMB;             // the capacity that holds data
     }
 
+    // What the catalog says about a drive: its last test of any kind.
+    class LastTest
+    {
+        public DateTime Date;
+        public string Kind = "", Result = "", Speed = "";
+    }
+
     static class Catalog
     {
         public static readonly string[] Columns = { "Date", "Machine", "Test", "Verdict", "Drive", "Label", "Model", "VidPid", "Serial",
             "DeclaredMB", "GoodMB", "FirstErrorMB", "WriteMBs", "ReadMBs", "Notes" };
         public const string BusyMessage = "The catalog is open in another program (Excel?): close it, a test is waiting to write its result.";
 
-        // The last finished low-level test of this drive (same serial, USB id and declared size), or null.
-        // A drive without a serial cannot be recognised. "OK (limited)" rows are skipped: they do not say the capacity.
-        public static TestedDrive LastLowLevel(FlashDrive d)
+        // The rows of this drive (same serial, USB id and declared size), oldest first, each as column -> value.
+        // A drive without a serial cannot be recognised.
+        static List<Dictionary<string, string>> RowsOf(FlashDrive d)
         {
-            if (d.Serial == "" || !File.Exists(Paths.Catalog)) return null;
+            List<Dictionary<string, string>> rows = new List<Dictionary<string, string>>();
+            if (d.Serial == "" || !File.Exists(Paths.Catalog)) return rows;
             string[] lines;
             try
             {
@@ -169,26 +208,64 @@ namespace MyFlashTest
                 using (StreamReader r = new StreamReader(s, Encoding.UTF8))
                     lines = r.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
             }
-            catch (IOException) { return null; }
-            if (lines.Length < 2) return null;
+            catch (IOException) { return rows; }
+            if (lines.Length < 2) return rows;
             List<string> head = ParseLine(lines[0]);
-            int date = head.IndexOf("Date"), test = head.IndexOf("Test"), verdict = head.IndexOf("Verdict"), vidPid = head.IndexOf("VidPid"),
-                serial = head.IndexOf("Serial"), declared = head.IndexOf("DeclaredMB"), good = head.IndexOf("GoodMB");
-            if (new[] { date, test, verdict, vidPid, serial, declared, good }.Min() < 0) return null;
-            TestedDrive found = null;
+            if (new[] { "Date", "Test", "Verdict", "VidPid", "Serial", "DeclaredMB", "GoodMB" }.Any(c => !head.Contains(c))) return rows;
             foreach (string line in lines.Skip(1))
             {
                 List<string> f = ParseLine(line);
                 if (f.Count != head.Count) continue;
-                if (f[test] != "low-level" || f[serial] != d.Serial || f[vidPid] != d.VidPid || f[declared] != d.SizeMB.ToString()) continue;
-                if (f[verdict] != "OK" && f[verdict] != "FAKE" && f[verdict] != "FAULTY") continue;
+                Dictionary<string, string> row = new Dictionary<string, string>();
+                for (int i = 0; i < head.Count; i++) row[head[i]] = f[i];
+                if (row["Serial"] == d.Serial && row["VidPid"] == d.VidPid && row["DeclaredMB"] == d.SizeMB.ToString()) rows.Add(row);
+            }
+            return rows;
+        }
+
+        static DateTime DateOf(Dictionary<string, string> row)
+        {
+            DateTime t;
+            DateTime.TryParseExact(row["Date"], "yyyy-MM-dd HH.mm.ss", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out t);
+            return t;
+        }
+
+        // The last finished low-level test of this drive, or null. "OK (limited)" rows are skipped: they do not say the capacity.
+        public static TestedDrive LastLowLevel(FlashDrive d)
+        {
+            TestedDrive found = null;
+            foreach (Dictionary<string, string> row in RowsOf(d))
+            {
+                string verdict = row["Verdict"];
+                if (row["Test"] != "low-level" || (verdict != "OK" && verdict != "FAKE" && verdict != "FAULTY")) continue;
                 long mb;
-                if (!long.TryParse(f[good], out mb) || mb <= 0) continue;
+                if (!long.TryParse(row["GoodMB"], out mb) || mb <= 0) continue;
                 found = new TestedDrive();          // the last row wins
-                found.Verdict = f[verdict]; found.GoodMB = mb;
-                DateTime.TryParseExact(f[date], "yyyy-MM-dd HH.mm.ss", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out found.Date);
+                found.Verdict = verdict; found.GoodMB = mb; found.Date = DateOf(row);
             }
             return found;
+        }
+
+        // The last test of this drive, of any kind, or null: what the window shows once the test's status file is gone.
+        public static LastTest Last(FlashDrive d)
+        {
+            Dictionary<string, string> row = RowsOf(d).LastOrDefault();
+            if (row == null) return null;
+            LastTest t = new LastTest();
+            t.Date = DateOf(row);
+            t.Kind = row["Test"].StartsWith("quick") ? "quick" : row["Test"];
+            string notes;
+            row.TryGetValue("Notes", out notes);
+            notes = notes ?? "";
+            // the low-level test's notes start with its verdict; the others' say only what went wrong
+            t.Result = notes.StartsWith(row["Verdict"]) ? notes : row["Verdict"] + (notes != "" ? ": " + notes : "");
+            string w, r;
+            double write, read;
+            System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+            if (row.TryGetValue("WriteMBs", out w) && row.TryGetValue("ReadMBs", out r)
+                && double.TryParse(w, System.Globalization.NumberStyles.Float, inv, out write) && double.TryParse(r, System.Globalization.NumberStyles.Float, inv, out read))
+                t.Speed = string.Format("write {0:N1} MB/s, read {1:N1} MB/s", write, read);
+            return t;
         }
 
         // One catalog line: fields in double quotes, separated by ';', a quote inside doubled.
@@ -262,11 +339,47 @@ namespace MyFlashTest
     }
 
     // While a test runs the PC does not go to sleep by itself (it still can if the user asks: the tests survive that).
-    // Works for the thread that creates it: dispose it on the same thread.
+    // The request is held by a thread of its own that does nothing else. A test stuck inside Windows (a drive that does
+    // not answer a write) cannot be ended: a request held by its thread kept the PC awake until a restart. This thread
+    // lets go when the test has not moved for 10 minutes, and it ends with the process even when the stuck thread cannot.
     sealed class KeepAwake : IDisposable
     {
-        public KeepAwake() { Native.SetThreadExecutionState(Native.ES_CONTINUOUS | Native.ES_SYSTEM_REQUIRED); }
-        public void Dispose() { Native.SetThreadExecutionState(Native.ES_CONTINUOUS); }
+        static long lastProgress = DateTime.UtcNow.Ticks;
+        public static void Progress() { Interlocked.Exchange(ref lastProgress, DateTime.UtcNow.Ticks); }     // called on every status save
+        const int StillMinutes = 10;
+        const int StuckMinutes = 2;          // as the window's "NOT RESPONDING"
+
+        readonly ManualResetEvent done = new ManualResetEvent(false);
+        public KeepAwake() : this(null) { }
+        // stuckChanged: called on this class's own thread when the test stops moving (true) and when it moves again (false)
+        public KeepAwake(Action<bool> stuckChanged)
+        {
+            Progress();
+            Thread holder = new Thread(delegate ()
+            {
+                bool held = false, stuck = false;
+                do
+                {
+                    long still = DateTime.UtcNow.Ticks - Interlocked.Read(ref lastProgress);
+                    bool moving = still < TimeSpan.FromMinutes(StillMinutes).Ticks;
+                    if (moving != held)
+                    {
+                        Native.SetThreadExecutionState(moving ? Native.ES_CONTINUOUS | Native.ES_SYSTEM_REQUIRED : Native.ES_CONTINUOUS);
+                        held = moving;
+                    }
+                    bool nowStuck = still >= TimeSpan.FromMinutes(StuckMinutes).Ticks;
+                    if (nowStuck != stuck && stuckChanged != null)
+                    {
+                        try { stuckChanged(nowStuck); } catch { }
+                    }
+                    stuck = nowStuck;
+                } while (!done.WaitOne(30000));
+                Native.SetThreadExecutionState(Native.ES_CONTINUOUS);
+            });
+            holder.IsBackground = true;
+            holder.Start();
+        }
+        public void Dispose() { done.Set(); }
     }
 
     // A USB disk, and optionally one of its volumes.
@@ -276,6 +389,9 @@ namespace MyFlashTest
         public long DiskSize;
         public string Model = "", PnpId = "", VidPid = "", Serial = "";
         public bool UsbBus, IsSystem;
+        public bool ReadOnly;                            // the drive refuses writes (worn-out drives lock themselves)
+        public const string ReadOnlyText = "The drive is write-protected: it refuses every write. Unless it was set read-only in Windows (diskpart: attributes disk), its controller locked it, which drives do when they are worn out.";
+        public void RefuseIfReadOnly() { if (ReadOnly) throw new Exception(ReadOnlyText + " Nothing can be written: no test, no format."); }
         public string Letter = "";                       // "" = no volume chosen
         public long PartitionOffset, PartitionSize;
         public string FileSystem = "", Label = "";
@@ -297,6 +413,7 @@ namespace MyFlashTest
             d.DiskSize = Convert.ToInt64(disk["Size"]);
             d.UsbBus = Convert.ToInt32(disk["BusType"]) == 7;
             d.IsSystem = Convert.ToBoolean(disk["IsBoot"]) || Convert.ToBoolean(disk["IsSystem"]);
+            d.ReadOnly = Convert.ToBoolean(disk["IsReadOnly"]);
             ManagementObject dd = First(new ManagementObjectSearcher("SELECT * FROM Win32_DiskDrive WHERE Index=" + number));
             if (dd != null)
             {
@@ -310,7 +427,7 @@ namespace MyFlashTest
                     // a real serial has no '&': ids with '&' are made up by Windows (they change with the port)
                     if (!m.Groups[3].Value.Contains("&")) d.Serial = m.Groups[3].Value;
                 }
-                if (d.Serial == "" && dd["SerialNumber"] != null) d.Serial = Convert.ToString(dd["SerialNumber"]).Trim();
+                if (d.Serial == "" && dd["SerialNumber"] != null) d.Serial = Regex.Replace(Convert.ToString(dd["SerialNumber"]), @"\p{Cc}", "").Trim();   // some drives give a control character as serial
             }
             if (d.Model == "") d.Model = Convert.ToString(disk["FriendlyName"]);
             return d;

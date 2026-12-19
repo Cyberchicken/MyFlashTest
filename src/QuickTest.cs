@@ -1,7 +1,7 @@
 ﻿// Quick test (about a minute): finds out whether a drive is fake, writing ONLY into free space.
 //
-// 1. Reserves all the free space with one file, X:\MyFlashTest\quick.bin, without filling it
-//    (SetFileValidData), and asks the file system where its clusters are on the disk.
+// 1. Reserves all the free space with X:\MyFlashTest\quick0.bin (on FAT32 also quick1.bin... of 4 GB
+//    each), without filling it (SetFileValidData), and asks the file system where its clusters are.
 // 2. Picks sample points of 64 KB inside that file at a fixed stride of disk positions (a power of 2).
 // 3. Watch list: on a fake that wraps around, a write at disk position P really lands at P mod R
 //    (R = real capacity, usually a power of 2). For every point, the positions P mod 2^k that are NOT
@@ -112,12 +112,13 @@ namespace MyFlashTest
     // Where the clusters of our file are on the disk.
     class FileMap
     {
-        public struct Extent { public long FileOffset, DiskOffset, Length; }
+        public struct Extent { public int File; public long FileOffset, DiskOffset, Length; }
         public readonly List<Extent> Extents = new List<Extent>();
 
-        public static FileMap Read(SafeFileHandle file, SafeFileHandle volume, long partitionOffset, long clusterSize, long sectorSize)
+        // Adds the clusters of one of our files (number fileIndex) to the map.
+        public void Add(int fileIndex, SafeFileHandle file, SafeFileHandle volume, long partitionOffset, long clusterSize, long sectorSize)
         {
-            FileMap map = new FileMap();
+            FileMap map = this;
             // where cluster 0 is, in sectors from the start of the volume (FAT/exFAT: the cluster heap; NTFS: 0)
             long baseSectors = 0;
             IntPtr outBuf = Marshal.AllocHGlobal(8);
@@ -152,7 +153,7 @@ namespace MyFlashTest
                         if (lcn >= 0)
                         {
                             Extent e = new Extent();
-                            e.FileOffset = start * clusterSize; e.DiskOffset = heap + lcn * clusterSize; e.Length = (next - start) * clusterSize;
+                            e.File = fileIndex; e.FileOffset = start * clusterSize; e.DiskOffset = heap + lcn * clusterSize; e.Length = (next - start) * clusterSize;
                             map.Extents.Add(e);
                         }
                         start = next;
@@ -162,14 +163,14 @@ namespace MyFlashTest
                 }
             }
             finally { Marshal.FreeHGlobal(inBuf); Marshal.FreeHGlobal(outB); }
-            return map;
         }
 
-        // File offset of a disk range, or -1 if the range is not entirely inside the file.
-        public long FileOffsetOf(long diskOffset, long length)
+        // File and file offset of a disk range, or -1 if the range is not entirely inside one of our files.
+        public long FileOffsetOf(long diskOffset, long length, out int fileIndex)
         {
             foreach (Extent e in Extents)
-                if (diskOffset >= e.DiskOffset && diskOffset + length <= e.DiskOffset + e.Length) return e.FileOffset + (diskOffset - e.DiskOffset);
+                if (diskOffset >= e.DiskOffset && diskOffset + length <= e.DiskOffset + e.Length) { fileIndex = e.File; return e.FileOffset + (diskOffset - e.DiskOffset); }
+            fileIndex = -1;
             return -1;
         }
 
@@ -186,8 +187,9 @@ namespace MyFlashTest
     // writes that would land outside it go to a memory overlay.
     class QuickIo : IDisposable
     {
-        public AlignedIo File, Disk;
-        public FileMap Map;
+        public readonly List<AlignedIo> Files = new List<AlignedIo>();     // several only on FAT32 (4 GB per file)
+        public AlignedIo Disk;
+        public readonly FileMap Map = new FileMap();
         public long SimulateCapacity;
         readonly Dictionary<long, byte[]> overlay = new Dictionary<long, byte[]>();
 
@@ -196,8 +198,9 @@ namespace MyFlashTest
         public void WritePoint(long disk, byte[] data)
         {
             long eff = Effective(disk);
-            long fo = Map.FileOffsetOf(eff, QuickPattern.Size);
-            if (fo >= 0) File.Write(fo, data);
+            int fi;
+            long fo = Map.FileOffsetOf(eff, QuickPattern.Size, out fi);
+            if (fo >= 0) Files[fi].Write(fo, data);
             else if (SimulateCapacity > 0) overlay[eff] = data;
             else throw new InvalidOperationException("internal error: write outside our file");
         }
@@ -205,8 +208,9 @@ namespace MyFlashTest
         public byte[] ReadPoint(long disk)
         {
             long eff = Effective(disk);
-            long fo = Map.FileOffsetOf(eff, QuickPattern.Size);
-            if (fo >= 0) return File.Read(fo);
+            int fi;
+            long fo = Map.FileOffsetOf(eff, QuickPattern.Size, out fi);
+            if (fo >= 0) return Files[fi].Read(fo);
             return ReadRaw(eff);
         }
 
@@ -224,9 +228,15 @@ namespace MyFlashTest
             return Disk.Read(disk);
         }
 
+        public void CloseFiles()
+        {
+            foreach (AlignedIo f in Files) f.Dispose();
+            Files.Clear();
+        }
+
         public void Dispose()
         {
-            if (File != null) File.Dispose();
+            CloseFiles();
             if (Disk != null) Disk.Dispose();
         }
     }
@@ -266,6 +276,7 @@ namespace MyFlashTest
         public int Run()
         {
             FlashDrive info = FlashDrive.ForLetter(Letter);
+            info.RefuseIfReadOnly();
             status["Kind"] = "quick"; status["Letter"] = info.Letter; status["PnpId"] = info.PnpId; status["DiskNumber"] = info.DiskNumber;
             status["Result"] = ""; status["Ended"] = false;
             UpdateStatus("starting", 0, 0);
@@ -308,9 +319,8 @@ namespace MyFlashTest
             Native.EnablePrivilege("SeManageVolumePrivilege");
 
             string dir = info.TestDir;
+            DeleteQuickFiles(dir);       // left over by an interrupted quick test: ours
             Directory.CreateDirectory(dir);
-            string file = Path.Combine(dir, "quick.bin");
-            if (System.IO.File.Exists(file)) System.IO.File.Delete(file);       // left over by an interrupted quick test: ours
             info.RefreshVolume();
             long size = (info.VolumeFree - (8L << 20)) / cluster * cluster;     // 8 MB left to the file system
             bool careful = info.ForeignItems().Count > 0;
@@ -319,15 +329,22 @@ namespace MyFlashTest
             QuickIo io = new QuickIo();
             try
             {
-                io.File = new AlignedIo(file, true, Native.CREATE_ALWAYS);
-                Native.Seek(io.File.Handle, size);
-                if (!Native.SetEndOfFile(io.File.Handle)) throw Native.LastError();
-                if (!Native.SetFileValidData(io.File.Handle, size))
-                    throw new Exception("the " + info.FileSystem + " file system does not allow reserving space without writing it (SetFileValidData): " + Native.LastError().Message);
+                // FAT32 files stop just under 4 GB: there the free space is reserved with several files
+                long maxFile = info.FileSystem == "FAT32" ? 0xFFFFFFFFL / cluster * cluster : size;
                 using (SafeFileHandle volume = Native.CreateFileW(@"\\.\" + info.Letter + ":", Native.GENERIC_READ, Native.FILE_SHARE_READ | Native.FILE_SHARE_WRITE, IntPtr.Zero, Native.OPEN_EXISTING, 0, IntPtr.Zero))
                 {
                     if (volume.IsInvalid) throw Native.LastError();
-                    io.Map = FileMap.Read(io.File.Handle, volume, info.PartitionOffset, cluster, bps);
+                    for (long left = size; left >= cluster; left -= maxFile)
+                    {
+                        long piece = Math.Min(left, maxFile);
+                        AlignedIo f = new AlignedIo(Path.Combine(dir, string.Format("quick{0}.bin", io.Files.Count)), true, Native.CREATE_ALWAYS);
+                        io.Files.Add(f);
+                        Native.Seek(f.Handle, piece);
+                        if (!Native.SetEndOfFile(f.Handle)) throw Native.LastError();
+                        if (!Native.SetFileValidData(f.Handle, piece))
+                            throw new Exception("the " + info.FileSystem + " file system does not allow reserving space without writing it (SetFileValidData): " + Native.LastError().Message);
+                        io.Map.Add(io.Files.Count - 1, f.Handle, volume, info.PartitionOffset, cluster, bps);
+                    }
                 }
                 io.Disk = new AlignedIo(@"\\.\PhysicalDrive" + info.DiskNumber, false, Native.OPEN_EXISTING);
                 io.SimulateCapacity = SimulateFakeMB << 20;
@@ -430,8 +447,8 @@ namespace MyFlashTest
                     try { if (!QuickPattern.Same(io.ReadRaw(kv.Key), kv.Value)) { changed++; log.Line(string.Format("  WARNING: watched position {0:N0} MB has changed", kv.Key >> 20)); } }
                     catch { }
                 }
-                io.File.Dispose(); io.File = null;
-                try { System.IO.File.Delete(file); if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir); } catch { }
+                io.CloseFiles();
+                DeleteQuickFiles(dir);
                 // a fake may lose writes it had confirmed: what was put back is checked again after closing
                 if (restoredAt >= 0 && !QuickPattern.Same(io.ReadRaw(restoredAt), watched[restoredAt]))
                 {
@@ -443,11 +460,22 @@ namespace MyFlashTest
             }
             finally
             {
-                // the reserved file goes away in any case: left behind it would fill the drive
+                // the reserved files go away in any case: left behind they would fill the drive
                 io.Dispose();
-                try { if (System.IO.File.Exists(file)) System.IO.File.Delete(file); if (Directory.Exists(dir) && !Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir); } catch { }
-
+                DeleteQuickFiles(dir);
             }
+        }
+
+        // Our quick*.bin files, and the folder if nothing else is left in it.
+        static void DeleteQuickFiles(string dir)
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) return;
+                foreach (string f in Directory.GetFiles(dir, "quick*.bin")) System.IO.File.Delete(f);
+                if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir);
+            }
+            catch { }
         }
 
         int Verdict(FlashDrive info, string stamp, TestLog log, List<long> points, int written, Dictionary<int, string> result,

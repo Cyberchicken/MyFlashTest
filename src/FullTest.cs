@@ -112,6 +112,7 @@ namespace MyFlashTest
         public int Run()
         {
             info = FlashDrive.ForLetter(Letter);
+            info.RefuseIfReadOnly();
             testDir = info.TestDir;
             WorkerStatus.ListenForStop();
             status["Kind"] = "full"; status["Phase"] = "starting"; status["Result"] = ""; status["Ended"] = false;

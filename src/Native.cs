@@ -42,6 +42,16 @@ namespace MyFlashTest
         [DllImport("kernel32.dll")]
         public static extern bool AttachConsole(int pid);
 
+        [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int which);
+        [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+        // the output goes to a file or a pipe (a script reading it): write there, not into a console
+        public static bool OutputRedirected()
+        {
+            IntPtr h = GetStdHandle(-11);
+            uint type = h == IntPtr.Zero || h == new IntPtr(-1) ? 0 : GetFileType(h);
+            return type == 1 || type == 3;      // FILE_TYPE_DISK, FILE_TYPE_PIPE
+        }
+
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
