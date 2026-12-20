@@ -346,6 +346,10 @@ namespace MyFlashTest
     {
         static long lastProgress = DateTime.UtcNow.Ticks;
         public static void Progress() { Interlocked.Exchange(ref lastProgress, DateTime.UtcNow.Ticks); }     // called on every status save
+        // The test waits for its drive to come back (unplugged, or dropped off the bus): nothing to keep the PC awake for.
+        // It saves its status meanwhile, so the window sees it waiting: that is not progress.
+        static volatile bool waiting;
+        public static bool Waiting { set { waiting = value; } }
         const int StillMinutes = 10;
         const int StuckMinutes = 2;          // as the window's "NOT RESPONDING"
 
@@ -361,7 +365,7 @@ namespace MyFlashTest
                 do
                 {
                     long still = DateTime.UtcNow.Ticks - Interlocked.Read(ref lastProgress);
-                    bool moving = still < TimeSpan.FromMinutes(StillMinutes).Ticks;
+                    bool moving = !waiting && still < TimeSpan.FromMinutes(StillMinutes).Ticks;
                     if (moving != held)
                     {
                         Native.SetThreadExecutionState(moving ? Native.ES_CONTINUOUS | Native.ES_SYSTEM_REQUIRED : Native.ES_CONTINUOUS);

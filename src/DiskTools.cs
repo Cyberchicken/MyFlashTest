@@ -588,21 +588,30 @@ namespace MyFlashTest
         void WaitForDrive(Action<string> say)
         {
             bool waited = false;
-            while (true)
+            try
             {
-                int number = DiskGuard.FindDisk(PnpId, DiskSize);
-                if (number >= 0)
+                while (true)
                 {
-                    if (waited) say("   The drive is back" + (number != DiskNumber ? " as disk " + number : "") + ": going on");
-                    DiskNumber = number;
-                    foreach (VolumeLock l in locks) { try { l.Dispose(); } catch { } }
-                    locks = VolumeLock.LockDisk(DiskNumber);
-                    return;
+                    int number = DiskGuard.FindDisk(PnpId, DiskSize);
+                    if (number >= 0)
+                    {
+                        if (waited) say("   The drive is back" + (number != DiskNumber ? " as disk " + number : "") + ": going on");
+                        DiskNumber = number;
+                        foreach (VolumeLock l in locks) { try { l.Dispose(); } catch { } }
+                        locks = VolumeLock.LockDisk(DiskNumber);
+                        return;
+                    }
+                    if (!waited)
+                    {
+                        say("   The drive is not there (sleep, hibernation, unplugged?): waiting for it to come back; the PC may sleep meanwhile");
+                        waited = true;
+                        KeepAwake.Waiting = true;
+                    }
+                    Progress("the drive is not there: waiting for it to come back", 0, 1);
+                    for (int i = 0; i < 30; i++) { if (Cancelled()) throw new OperationCanceledException(); Thread.Sleep(100); }
                 }
-                if (!waited) { say("   The drive is not there (sleep, hibernation, unplugged?): waiting for it to come back"); waited = true; }
-                Progress("the drive is not there: waiting for it to come back", 0, 1);
-                for (int i = 0; i < 30; i++) { if (Cancelled()) throw new OperationCanceledException(); Thread.Sleep(100); }
             }
+            finally { KeepAwake.Waiting = false; }
         }
 
         // done: where it is; doneNow: how much of that in this run (the speed), after a resume less than done

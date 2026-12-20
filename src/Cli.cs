@@ -65,6 +65,7 @@ namespace MyFlashTest
             if (command == "list") return List(snap, json);
             if (rest.Length < 1) { Console.WriteLine(Usage); return 1; }
             DeviceRow d = snap.Find(rest[0]);
+            if (d == null && command == "stop") return StopWithoutDrive(snap, rest[0]);
             if (d == null) { Console.WriteLine("No drive " + rest[0] + ": see MyFlashTest list"); return 1; }
             RowView v = snap.Views[d.Key];
             if (command == "report") return Report(d, v, json);
@@ -164,6 +165,24 @@ namespace MyFlashTest
             for (int i = 0; i < 300 && WorkerStatus.Running(pid); i++) Thread.Sleep(100);
             if (WorkerStatus.Running(pid)) { Console.WriteLine("Asked the test on " + d.Key + " to stop: it is still running."); return 1; }
             Console.WriteLine("Stopped the test on " + d.Key + ". A half-done test goes on with: MyFlashTest resume " + d.Key);
+            return 0;
+        }
+
+        // A test whose drive is gone (it waits for it to come back) has no row: it is found by the disk or letter it started on.
+        static int StopWithoutDrive(Snapshot snap, string what)
+        {
+            string w = what.Trim().TrimEnd(':').ToUpperInvariant();
+            if (w.StartsWith("DISK")) w = w.Substring(4).Trim();
+            int n;
+            bool isNumber = int.TryParse(w, out n);
+            Dictionary<string, object> s = snap.Drives.Statuses().FirstOrDefault(x => (bool)x["Alive"] &&
+                (isNumber ? RowViews.Str(x, "DiskNumber") == n.ToString() : RowViews.Str(x, "Letter").Equals(w, StringComparison.OrdinalIgnoreCase)));
+            if (s == null) { Console.WriteLine("No drive " + what + ": see MyFlashTest list"); return 1; }
+            int pid = Convert.ToInt32(s["Pid"]);
+            snap.Drives.Stop(pid);
+            for (int i = 0; i < 300 && WorkerStatus.Running(pid); i++) Thread.Sleep(100);
+            if (WorkerStatus.Running(pid)) { Console.WriteLine("Asked the test of " + what + " (its drive is gone) to stop: it is still running."); return 1; }
+            Console.WriteLine("Stopped the test of " + what + ", whose drive is gone.");
             return 0;
         }
 
