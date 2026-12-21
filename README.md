@@ -117,6 +117,10 @@ powershell -File build.ps1
 
 builds `out\MyFlashTest.exe` with the C# compiler that is part of Windows (.NET Framework 4.8): nothing to install. `run.ps1` and `demo.ps1` open the built program.
 
+## Contributing
+
+I wrote it for my own drawer and I don't plan to maintain it much: pull requests are welcome, and so are forks.
+
 ## License
 
 GPL v3: see [LICENSE](LICENSE).
