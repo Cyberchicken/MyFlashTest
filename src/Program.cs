@@ -6,12 +6,19 @@ using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyTitle("MyFlashTest")]
+[assembly: System.Reflection.AssemblyProduct("MyFlashTest")]
+[assembly: System.Reflection.AssemblyDescription("Finds fake and faulty USB flash drives and memory cards")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+
 namespace MyFlashTest
 {
     static class Program
     {
+        public const string Version = "1.1";      // also in the assembly attributes above and in the release
         const string Usage =
-            "MyFlashTest - finds fake and faulty USB flash drives and memory cards\r\n\r\n" +
+            "MyFlashTest " + Version + " - finds fake and faulty USB flash drives and memory cards\r\n\r\n" +
             "  MyFlashTest                      opens the window\r\n" +
             "  MyFlashTest quick F:             quick test (about a minute), only free space is written\r\n" +
             "  MyFlashTest full F:              full test, like h2testw; can be stopped and resumed\r\n\r\n" +

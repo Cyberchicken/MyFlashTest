@@ -241,7 +241,7 @@ namespace MyFlashTest
         // it shows also on the taskbar button.
         void ShowTitle(int running)
         {
-            string text = "MyFlashTest - parallel, resumable tests" +
+            string text = "MyFlashTest " + Program.Version + " - parallel, resumable tests" +
                 (running == 1 ? " - 1 test running" : running > 1 ? string.Format(" - {0} tests running", running) : "") +
                 (drives.Demo ? " - DEMO: made-up drives, nothing is written" : "");
             if (Text != text) Text = text;
