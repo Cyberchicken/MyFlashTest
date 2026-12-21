@@ -41,9 +41,20 @@ The rules, found on real drives (cheap new ones, fakes, worn-out ones):
 - **A write-protected drive** (worn-out drives lock themselves read-only): shown as WRITE-PROTECTED, and no test or format is started on it.
 - **Keeping the PC awake.** A test keeps the PC from sleeping by itself only while it moves. Sleep or hibernation asked for by the user still happens; the tests survive it.
 
+### How it is built
+
+- **One exe** for the window and the command line. Windows makes a program either a window program or a console one; this is a window program that writes its answers to the console it was started from. The price: a script that wants to wait for the answer reads its output (see *Command line*).
+- **Every test is a process of its own.** A drive that hangs inside Windows (a write that never returns) blocks only its own test: the other tests go on and the window keeps answering. Closing the window, or the window crashing, does not end the tests; the command line sees and controls the same tests as the window.
+- **Tests are started through WMI**, so they are nobody's child: they go on when whatever started them is closed (a terminal, a script, an AI agent's shell, a program that ends all its children).
+- **Where the files are.** The catalog, the log and the half-done low-level tests are next to the program, named after the computer: the folder can be shared by several computers through a cloud folder. The half-done tests are `~*.tmp` files, which Dropbox does not sync (its rule for Office's temporary files). The live status of each test is a small file in `%LOCALAPPDATA%\MyFlashTest\status`, deleted when the test ends; not in `%TEMP%`, because a process started through WMI may get another `%TEMP%` than the window's.
+- **Stop and one test per drive.** The window or the command line asks a test to stop through a named Windows event; a named mutex per drive keeps two tests from running on the same one. A test stuck inside Windows is not counted as running.
+- **Keeping the PC awake** is done by a thread of its own, not by the test: a test stuck in a write cannot let go of anything, and its thread kept the PC awake until a restart.
+- **A drive is recognised** by its serial number, USB VID:PID and declared size, never by its letter or disk number, which change every time it is plugged in.
+- **Built with what Windows already has:** C# 5 and the .NET Framework 4.x compiler that is part of Windows. Nothing to install to build it or to run it.
+
 ### Results
 
-- A catalog, one line per test (CSV, opens in Excel), and a detailed log, both next to the program, named after the computer: the folder can be shared by several computers through a cloud folder. If that folder is read-only, they go to %LOCALAPPDATA%\MyFlashTest. Running tests talk to the window through small status files in %LOCALAPPDATA%\MyFlashTest\status, deleted when the test ends.
+- A catalog, one line per test (CSV, opens in Excel), and a detailed log, next to the program (see *Where the files are* above). If the program's folder is read-only, they go to `%LOCALAPPDATA%\MyFlashTest`.
 - The serial number and the USB VID:PID of every drive are recorded, so a drive is recognised the next time.
 
 ## Download and run
