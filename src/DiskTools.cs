@@ -290,7 +290,8 @@ namespace MyFlashTest
                 }
                 else
                 {
-                    if (fillEnd < d.DiskSize) say(string.Format("2. Writing and reading every MB up to {0:N0} MB, in order", fillEnd / MB));
+                    if (fillEnd == 0) say("2. Nothing to write: no point of the probe holds data");
+                    else if (fillEnd < d.DiskSize) say(string.Format("2. Writing and reading every MB up to {0:N0} MB, in order", fillEnd / MB));
                     else say("2. Writing and reading every MB of the disk, in order");
                     long firstBad = Fill(d, say, ref writeMBs, ref readMBs, ref notes);
                     // the fill may have stopped early, where the drive stopped working
@@ -369,7 +370,7 @@ namespace MyFlashTest
             long last = (testSize - Size) / 4096 * 4096;
             if (points[points.Count - 1] != last) points.Add(last);
             int n = points.Count;
-            say(string.Format("1. Probe: {0} points of 64 KB, one every {1:N0} MB", n, stride / MB));
+            say(string.Format("1. Probe: {0} points of 64 KB, one every {1}", n, stride >= MB ? (stride / MB).ToString("N0") + " MB" : (stride / 1024) + " KB"));
 
             raw = new AlignedIo(Device, true, Native.OPEN_EXISTING);
             try
