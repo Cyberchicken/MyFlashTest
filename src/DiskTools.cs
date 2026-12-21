@@ -515,7 +515,7 @@ namespace MyFlashTest
                                 break;
                             }
                         }
-                        if (b % 16 == 0) Progress(FillText("2. writing", b, s.Blocks, b - from, w.Elapsed.TotalSeconds), (int)b, (int)s.Blocks);
+                        if (b % 16 == 0) Progress(FillText("2. writing", b, s.Blocks, b - from, w.Elapsed.TotalSeconds, s.Blocks), (int)b, (int)s.Blocks);
                     }
                     s.WriteSeconds = before + w.Elapsed.TotalSeconds;
                     s.Phase = "read"; s.NextBlock = 0; SaveState();
@@ -546,7 +546,7 @@ namespace MyFlashTest
                         if (s.FirstBad < 0) { s.FirstBad = b; s.FoundInFirstBad = found; }
                     }
                     if (consecutive == HangErrors) { s.BadMB += blocks - b - 1; say(string.Format("   The drive stopped answering at {0:N0} MB", b - HangErrors + 1)); break; }
-                    if (b % 16 == 0) Progress(FillText("2. reading", b, blocks, b - readFrom, r.Elapsed.TotalSeconds), (int)b, (int)blocks);
+                    if (b % 16 == 0) Progress(FillText("2. reading", b, blocks, b - readFrom, r.Elapsed.TotalSeconds, 0), (int)b, (int)blocks);
                 }
                 s.ReadSeconds = readBefore + r.Elapsed.TotalSeconds;
                 readMBs = blocks / Math.Max(s.ReadSeconds, 0.001);
@@ -626,11 +626,14 @@ namespace MyFlashTest
             finally { KeepAwake.Waiting = false; }
         }
 
-        // done: where it is; doneNow: how much of that in this run (the speed), after a resume less than done
-        static string FillText(string phase, long done, long total, long doneNow, double seconds)
+        // done: where it is; doneNow: how much of that in this run (the speed), after a resume less than done.
+        // toReadAfter: MB still to be read once this phase is over. The time left is for the whole test: the reading is
+        // reckoned at the writing speed, a cautious guess (reading is usually 2-3 times faster), so the time left
+        // drops faster than the clock once the reading starts.
+        static string FillText(string phase, long done, long total, long doneNow, double seconds, long toReadAfter)
         {
             double speed = doneNow / Math.Max(seconds, 0.001);
-            string left = doneNow > 16 && speed > 0 ? ", " + Duration((total - done) / speed) + " left" : "";
+            string left = doneNow > 16 && speed > 0 ? ", " + Duration((total - done + toReadAfter) / speed) + " left" + (toReadAfter > 0 ? " in all" : "") : "";
             return string.Format("{0} {1:N0} of {2:N0} MB, {3:N1} MB/s{4}", phase, done, total, speed, left);
         }
 
