@@ -459,6 +459,17 @@ namespace MyFlashTest
                 {
                     int t = n;
                     while (t > 0 && result[t - 1] != "ok") t--;
+                    // A few good points far beyond a long bad stretch are not capacity: the last ones written are often
+                    // read back because nothing wrote over them after. When at least 3 of 4 points after the first good
+                    // stretch are bad, the fill stops there; otherwise (a bad area inside a good drive) it checks it all.
+                    int first = 0;
+                    while (first < n && result[first] == "ok") first++;
+                    int after = n - first, okAfter = result.Skip(first).Count(r => r == "ok");
+                    if (first > 0 && first < t && after > 0 && (after - okAfter) * 4 >= after * 3)
+                    {
+                        say(string.Format("   {0} good points beyond the bad stretch from {1:N0} MB are not capacity: the fill stops there", okAfter, points[first] / MB));
+                        t = first;
+                    }
                     end = t == n ? testSize : t == 0 ? 0 : (points[t - 1] + Size) / MB * MB;
                 }
                 return Math.Min(end, d.DiskSize);

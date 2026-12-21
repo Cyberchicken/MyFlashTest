@@ -29,6 +29,18 @@ For every drive the window says what it knows (size, file system, the files on i
 - Anything that erases the drive asks first, showing the files that would be lost, with *Cancel* as the default.
 - Only USB disks are listed, and the disk Windows runs from is never touched.
 
+### How the tests decide
+
+The rules, found on real drives (cheap new ones, fakes, worn-out ones):
+
+- **Low-level probe.** Before writing every MB, the low-level test writes 64 KB at up to 128 points at a regular step over the whole disk, then reads them back. It is there to catch a fake fast, not to find the exact boundary: that is the fill's job. Few points because on cheap drives each small scattered write costs 1-3 s (1024 points took up to 41 minutes). A regular step on purpose: fakes wrap around at round sizes, so a write beyond the capacity lands exactly on another point and shows up.
+- **Where the fill stops.** On a fake that wraps around, at the wrap. Otherwise after the last good point (bad points below it are often damage done by the writes beyond the capacity: the fill sees). But a few good points far beyond a long bad stretch are not capacity (the last points written are often read back only because nothing wrote over them): when at least 3 points out of 4 after the first good stretch are bad, the fill stops at the end of that stretch. Otherwise, a bad area inside a good drive, the whole disk is checked.
+- **A drive that stops working.** 8 errors in a row and the test stops there; the next test of that drive writes only below that place.
+- **A drive that does not answer.** A write that does not return holds the test inside Windows. After 2 minutes without progress the window shows NOT RESPONDING, and the test is marked not to resume by itself: should it end there, it waits for the user. After 10 minutes it no longer keeps the PC awake.
+- **A drive that goes away** (unplugged, or dropped off the USB by itself, which faulty drives do): the test waits for it to come back and goes on, also as another disk number. Meanwhile it lets the PC sleep, and the window shows it as a gray row with Stop.
+- **A write-protected drive** (worn-out drives lock themselves read-only): shown as WRITE-PROTECTED, and no test or format is started on it.
+- **Keeping the PC awake.** A test keeps the PC from sleeping by itself only while it moves. Sleep or hibernation asked for by the user still happens; the tests survive it.
+
 ### Results
 
 - A catalog, one line per test (CSV, opens in Excel), and a detailed log, both next to the program, named after the computer: the folder can be shared by several computers through a cloud folder. If that folder is read-only, they go to %LOCALAPPDATA%\MyFlashTest. Running tests talk to the window through small status files in %LOCALAPPDATA%\MyFlashTest\status, deleted when the test ends.
@@ -81,7 +93,7 @@ MyFlashTest is a window program, and a prompt does not wait for those: typed by 
 
 ## Limits
 
-- A memory card in a USB reader shows the reader's serial number, not the card's. Many cheap drives and readers have no real serial number.
+- A memory card in a USB reader shows the reader's serial number, not the card's. Many cheap drives and readers have no real serial number. Without one, Windows tells a drive by the USB port it is in: plugged into another port, it is a new drive to the program, its half-done low-level test is not found, and its low-level result is not tied to it (it stays in the catalog and the log).
 - The quick test checks points at fixed steps: it catches the usual fakes, which start over from the beginning past their real capacity. A drive that loses data only in a few places can escape it: the free space test or the low-level test are the thorough ones.
 
 ## Build
