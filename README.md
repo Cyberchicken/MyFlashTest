@@ -119,7 +119,7 @@ builds `out\MyFlashTest.exe` with the C# compiler that is part of Windows (.NET 
 
 ## Contributing
 
-I wrote it for my own drawer and I don't plan to maintain it much: pull requests are welcome, and so are forks.
+The code was written by Claude, Anthropic's AI, not by me: I decided what it should do and tested it on real drives, but I can't write C#. So I can't maintain it much: pull requests are welcome, and so are forks.
 
 ## License
 
