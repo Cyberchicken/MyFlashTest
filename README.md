@@ -97,6 +97,7 @@ MyFlashTest report F [--json]    one drive: facts, files, state, the test runnin
 MyFlashTest start quick F:       any test above, in the background: returns at once
 MyFlashTest stop F               stops the test on F (a test that no longer answers is ended)
 MyFlashTest resume F             goes on with the half-done test of F
+MyFlashTest wait --hours 12      returns when no test is running (exit 1 if one still is after 12 hours)
 ```
 
 F is a drive letter (`F` or `F:`) or a disk number (`8`).

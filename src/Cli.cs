@@ -7,6 +7,7 @@
 //   start <test arguments>     a test in the background (quick F:, full F:, lowlevel N --yes-erase ...)
 //   stop X                     stops the test on X (a test that does not answer is ended)
 //   resume X                   goes on with the half-done test of X
+//   wait [--hours N]           returns when no test is running (for a script that must not end them, e.g. before hibernating)
 // X is a drive letter (J or J:) or a disk number (8 or "disk 8").
 using System;
 using System.Collections.Generic;
@@ -19,7 +20,7 @@ namespace MyFlashTest
 {
     static class Cli
     {
-        public static readonly string[] Commands = { "list", "report", "start", "stop", "resume" };
+        public static readonly string[] Commands = { "list", "report", "start", "stop", "resume", "wait" };
 
         public const string Usage =
             "Following and controlling the tests (also those started from the window, which shows these too):\r\n" +
@@ -28,6 +29,7 @@ namespace MyFlashTest
             "  MyFlashTest start quick F:         any test above, in the background (returns at once)\r\n" +
             "  MyFlashTest stop X                 stops the test on X (one that does not answer is ended)\r\n" +
             "  MyFlashTest resume X               goes on with the half-done test of X\r\n" +
+            "  MyFlashTest wait [--hours N]       returns when no test is running (exit 1 if still running after N hours)\r\n" +
             "  X = drive letter (F or F:) or disk number (8)\r\n";
 
         class Snapshot
@@ -63,6 +65,7 @@ namespace MyFlashTest
             string[] rest = args.Skip(1).Where(a => a.ToLowerInvariant() != "--json").ToArray();
 
             if (command == "start") return Start(rest);
+            if (command == "wait") return Wait(rest);
             Snapshot snap = new Snapshot();
             if (command == "list") return List(snap, json);
             if (rest.Length < 1) { Console.WriteLine(Usage); return 1; }
@@ -73,6 +76,36 @@ namespace MyFlashTest
             if (command == "report") return Report(d, v, json);
             if (command == "stop") return Stop(snap, d, v);
             return Resume(d, v);
+        }
+
+        // --- wait: until no test is running, or at most N hours --------------------------------------------
+        // Not counted: a test that does not answer (stuck inside Windows, it may never end) and one waiting for a drive
+        // that went away (it waits for a person): both would keep the caller waiting for nothing.
+        static int Wait(string[] rest)
+        {
+            double hours = 0;
+            int i = Array.FindIndex(rest, a => a.ToLowerInvariant() == "--hours");
+            if (i >= 0 && (i + 1 >= rest.Length || !double.TryParse(rest[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out hours) || hours <= 0))
+            { Console.WriteLine(Usage); return 1; }
+            DateTime until = hours > 0 ? DateTime.Now.AddHours(hours) : DateTime.MaxValue;
+            string said = null;
+            while (true)
+            {
+                Snapshot snap = new Snapshot();
+                List<string> running = new List<string>();
+                HashSet<object> pids = new HashSet<object>();
+                foreach (DeviceRow d in snap.Rows)
+                {
+                    RowView v = snap.Views[d.Key];
+                    if (v.Live == null || v.Stuck || d.Gone || !pids.Add(RowViews.Get(v.Live, "Pid"))) continue;
+                    running.Add(d.Key + " " + RowViews.Str(v.Live, "Kind"));
+                }
+                if (running.Count == 0) { Console.WriteLine("No test running."); return 0; }
+                string now = "Waiting for: " + string.Join(", ", running);
+                if (now != said) { Console.WriteLine(DateTime.Now.ToString("HH:mm") + "  " + now); said = now; }
+                if (DateTime.Now >= until) { Console.WriteLine(string.Format("Still running after {0} hours.", hours)); return 1; }
+                Thread.Sleep(30000);
+            }
         }
 
         // --- what is said about a drive: the same words as the window ----------------------------------
