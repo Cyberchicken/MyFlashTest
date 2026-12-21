@@ -278,6 +278,7 @@ namespace MyFlashTest
             FlashDrive info = FlashDrive.ForLetter(Letter);
             info.RefuseIfReadOnly();
             status["Kind"] = "quick"; status["Letter"] = info.Letter; status["PnpId"] = info.PnpId; status["DiskNumber"] = info.DiskNumber;
+            status["Model"] = info.Model; status["SizeMB"] = info.SizeMB;
             status["Result"] = ""; status["Ended"] = false;
             UpdateStatus("starting", 0, 0);
 

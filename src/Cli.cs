@@ -40,7 +40,9 @@ namespace MyFlashTest
             {
                 Rows = Drives.Scan();
                 foreach (DeviceRow d in Rows) if (d.Media) { d.Tested = Drives.Tested(d.Drive); d.Last = Drives.Last(d.Drive); }
-                Views = RowViews.MakeAll(Rows, Drives.Statuses());
+                List<Dictionary<string, object>> statuses = Drives.Statuses();
+                Rows.AddRange(RowViews.GoneDrives(Rows, statuses));
+                Views = RowViews.MakeAll(Rows, statuses);
             }
 
             // "J", "J:", "8", "disk 8"
@@ -79,7 +81,7 @@ namespace MyFlashTest
             FlashDrive f = d.Drive;
             Dictionary<string, object> o = new Dictionary<string, object>();
             o["Drive"] = f.Letter != "" ? f.Letter + ":" : "";
-            o["Disk"] = f.DiskNumber;
+            o["Disk"] = f.DiskNumber >= 0 ? (object)f.DiskNumber : "";
             o["Name"] = f.Label != "" ? f.Label : f.Model;
             o["SizeMB"] = f.SizeMB;
             o["State"] = v.State;

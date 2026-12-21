@@ -24,6 +24,7 @@ namespace MyFlashTest
         public TestedDrive Tested;        // its last low-level test, from the catalog
         public LastTest Last;             // its last test of any kind, from the catalog
         public LowLevelState LowLevel;    // a low-level test of its disk: half done, or where the drive stopped working
+        public bool Gone;                 // not a drive: a test still running whose drive went away (it waits for it)
     }
 
     interface IDrives
@@ -158,6 +159,7 @@ namespace MyFlashTest
             public FlashDrive D = new FlashDrive();
             public long RealMB;                  // what it really holds
             public bool Media = true;
+            public bool Present = true;          // false: unplugged, or dropped off the USB (its test waits for it)
             public string Letter = "", Fs = "", Label = "";
             public long PartMB, UsedMB;
             public string ServiceLetter = "";    // a small partition without a file system before the main one, as some drives come
@@ -216,6 +218,20 @@ namespace MyFlashTest
             // a card reader without a card
             Disk e = Add(26, "Mass Storage Device", "058F:6366", "058F63666485", 0, 0, "", "", "", 0, 0);
             e.Media = false;
+            // a drive that dropped off the USB during its low-level test: the test waits for it
+            Disk g = Add(29, "General UDisk", "048D:1234", "", 60000, 14336, "", "", "", 0, 0);
+            g.Present = false;
+            Worker gw = new Worker();
+            gw.Pid = nextPid++; gw.Kind = "low-level"; gw.Disk = g;
+            gw.S["Pid"] = gw.Pid; gw.S["Kind"] = "low-level"; gw.S["PnpId"] = g.D.PnpId; gw.S["DiskNumber"] = 29; gw.S["Letter"] = "";
+            gw.S["Model"] = g.D.Model; gw.S["SizeMB"] = g.D.SizeMB; gw.S["Result"] = ""; gw.S["Ended"] = false;
+            gw.S["Phase"] = "waiting for the drive"; gw.S["Message"] = "the drive is not there: waiting for it to come back";
+            gw.S["DoneMB"] = 0; gw.S["TotalMB"] = 1; gw.S["WaitingSince"] = DateTime.Now.AddMinutes(-40).ToString("s");
+            gw.S["Lines"] = new[] { "2. Writing and reading every MB of the disk, in order", "   Written 60,000 MB in 3 h 49 min (4.4 MB/s)",
+                "   Error: A device which does not exist was specified. Opening the drive again and repeating",
+                "   The drive is not there (sleep, hibernation, unplugged?): waiting for it to come back; the PC may sleep meanwhile" };
+            gw.Logged = 4;
+            workers.Add(gw);
         }
 
         Disk Add(int number, string model, string vidPid, string serial, long declaredMB, long realMB, string letter, string fs, string label, long partMB, long usedMB)
@@ -233,6 +249,7 @@ namespace MyFlashTest
             List<DeviceRow> rows = new List<DeviceRow>();
             foreach (Disk k in disks)
             {
+                if (!k.Present) continue;
                 if (k.Media && k.ServiceLetter != "")
                 {
                     DeviceRow s = new DeviceRow(); s.Key = k.ServiceLetter + ":"; s.Media = true; s.LowLevel = k.Half;
@@ -352,7 +369,7 @@ namespace MyFlashTest
             return workers.Select(w =>
             {
                 Dictionary<string, object> s = new Dictionary<string, object>(w.S);
-                s["Alive"] = !w.Done; s["FileTime"] = w.Start;
+                s["Alive"] = !w.Done; s["FileTime"] = w.Disk.Present ? w.Start : DateTime.Now;     // a waiting test still writes its status
                 return s;
             }).ToList();
         }
@@ -362,6 +379,11 @@ namespace MyFlashTest
 
         void Advance(Worker w)
         {
+            if (!w.Disk.Present)
+            {
+                if (w.StopAsked) Finish(w, "STOPPED: the test can go on later from where it is", new List<string>());
+                return;
+            }
             double t = (DateTime.Now - w.Start).TotalSeconds;
             List<string> lines = new List<string>();
             Disk k = w.Disk;

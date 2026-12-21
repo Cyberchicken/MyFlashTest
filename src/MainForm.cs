@@ -308,6 +308,8 @@ namespace MyFlashTest
         {
             List<Dictionary<string, object>> statuses = drives.Statuses();
             WarnCatalogBusy(drives.CatalogBusy);
+            List<DeviceRow> present = devices.Where(d => !d.Gone).ToList();
+            devices = present.Concat(RowViews.GoneDrives(present, statuses)).ToList();
             views = RowViews.MakeAll(devices, statuses);
 
             // automatic resume of half-done full tests
@@ -345,7 +347,7 @@ namespace MyFlashTest
             {
                 RowView v = views[d.Key];
                 string name = d.Drive.Label != "" ? d.Drive.Label : d.Drive.Model;
-                string[] texts = { d.Key.StartsWith("disk") ? "" : d.Key, d.Drive.DiskNumber >= 0 ? d.Drive.DiskNumber.ToString() : "", name, d.Drive.DiskSize > 0 ? FormatMB(d.Drive.SizeMB) : "", v.State };
+                string[] texts = { d.Key.StartsWith("disk") || d.Gone ? "" : d.Key, d.Drive.DiskNumber >= 0 ? d.Drive.DiskNumber.ToString() : "", name, d.Drive.DiskSize > 0 ? FormatMB(d.Drive.SizeMB) : "", v.State };
                 ListViewItem item = list.Items[d.Key];
                 if (item == null)
                 {
@@ -353,7 +355,8 @@ namespace MyFlashTest
                     list.Items.Insert(Math.Min(devices.IndexOf(d), list.Items.Count), item);
                 }
                 else for (int i = 1; i < texts.Length; i++) if (item.SubItems[i].Text != texts[i]) item.SubItems[i].Text = texts[i];
-                Color c = v.Live != null ? SystemColors.WindowText
+                Color c = d.Gone ? SystemColors.GrayText
+                    : v.Live != null ? SystemColors.WindowText
                     : v.State.StartsWith("FAKE") || v.State.StartsWith("FAULTY") || v.State == "error" ? Color.Firebrick
                     : v.State.StartsWith("OK") ? Color.DarkGreen : SystemColors.WindowText;
                 if (item.ForeColor != c) item.ForeColor = c;
@@ -513,6 +516,13 @@ namespace MyFlashTest
             Advice a = new Advice();
             FlashDrive f = d.Drive;
             if (!d.Media) { a.Text = "No card in the reader: put one in."; return a; }
+            if (d.Gone && v.Live != null && !v.Stuck)
+            {
+                a.Text = "The drive went away during the " + Str(v.Live, "Kind") + " test: it was unplugged, or it dropped off the USB by itself, " +
+                    "which faulty drives do. Plug it back in and the test goes on; Stop ends it (what is done is kept). Meanwhile the PC may sleep.";
+                a.Main = "Stop"; a.MainAction = delegate { StopTest(d); };
+                return a;
+            }
             if (v.Live != null)
             {
                 string kind = Str(v.Live, "Kind");
@@ -787,7 +797,7 @@ namespace MyFlashTest
             {
                 int pid = Convert.ToInt32(v.Live["Pid"]);
                 if (v.Stuck) { drives.Kill(pid); statusLine.Text = "Stopped " + d.Key + ": unplug it and plug it back in, then Resume."; }
-                else { drives.Stop(pid); statusLine.Text = "Stopping " + d.Key + ": it stops within a few seconds."; }
+                else { drives.Stop(pid); statusLine.Text = "Stopping " + (d.Gone ? "the test of " + d.Drive.Model : d.Key) + ": it stops within a few seconds."; }
             }
             else if (d.State != null && !d.State.Paused)
             {

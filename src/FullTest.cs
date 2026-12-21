@@ -116,7 +116,7 @@ namespace MyFlashTest
             testDir = info.TestDir;
             WorkerStatus.ListenForStop();
             status["Kind"] = "full"; status["Phase"] = "starting"; status["Result"] = ""; status["Ended"] = false;
-            status["Letter"] = info.Letter; status["PnpId"] = info.PnpId;
+            status["Letter"] = info.Letter; status["PnpId"] = info.PnpId; status["Model"] = info.Model; status["SizeMB"] = info.SizeMB;
 
             state = FullState.Read(testDir);
             if (state != null)

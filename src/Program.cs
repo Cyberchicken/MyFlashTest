@@ -38,6 +38,7 @@ namespace MyFlashTest
 
             WorkerStatus status = new WorkerStatus();
             status["Kind"] = kind == "lowlevel" ? "low-level" : "format"; status["DiskNumber"] = d.DiskNumber; status["PnpId"] = d.PnpId;
+            status["Model"] = d.Model; status["SizeMB"] = d.SizeMB;     // for the window, should the drive go away
             status["Letter"] = ""; status["Phase"] = "starting"; status["Message"] = ""; status["Result"] = ""; status["Ended"] = false;
             status["LogFile"] = Paths.Log;
             status.Save();
@@ -111,6 +112,9 @@ namespace MyFlashTest
             t.Progress = delegate (string text, int done, int total)
             {
                 status["Phase"] = ShortPhase(text); status["Message"] = text; status["DoneMB"] = done; status["TotalMB"] = total;
+                // when the drive went away, for the window
+                if ((string)status["Phase"] != "waiting for the drive") status["WaitingSince"] = "";
+                else if (Convert.ToString(status["WaitingSince"] ?? "") == "") status["WaitingSince"] = DateTime.Now.ToString("s");
                 status.Save();
             };
             t.Run();

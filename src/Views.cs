@@ -40,6 +40,27 @@ namespace MyFlashTest
         // formatted beyond the capacity that holds data (1 MB of slack for the partition's start)
         public static bool TooBig(DeviceRow d) { return d.Tested != null && d.Drive.Letter != "" && PartitionEndMB(d.Drive) > d.Tested.GoodMB + 1; }
 
+        // A test still running whose drive is not there (unplugged, or dropped off the USB by itself) has no drive row:
+        // it gets a row of its own, so it can be seen and stopped. No disk number: the drive may come back as another one,
+        // and another drive may have taken its number.
+        public static List<DeviceRow> GoneDrives(List<DeviceRow> present, List<Dictionary<string, object>> statuses)
+        {
+            List<DeviceRow> gone = new List<DeviceRow>();
+            foreach (Dictionary<string, object> s in statuses)
+            {
+                string pnp = Str(s, "PnpId");
+                if (!(bool)s["Alive"] || pnp == "" || present.Any(d => d.Drive.PnpId == pnp)) continue;
+                DeviceRow r = new DeviceRow();
+                r.Key = "gone " + Str(s, "Pid"); r.Gone = true; r.Media = true;
+                r.Drive = new FlashDrive();
+                r.Drive.DiskNumber = -1; r.Drive.PnpId = pnp;
+                r.Drive.Model = Str(s, "Model") != "" ? Str(s, "Model") : "drive not connected";
+                r.Drive.DiskSize = (long)Num(s, "SizeMB") << 20;
+                gone.Add(r);
+            }
+            return gone;
+        }
+
         public static Dictionary<string, RowView> MakeAll(List<DeviceRow> devices, List<Dictionary<string, object>> statuses)
         {
             List<string> currentLetters = devices.Select(d => d.Drive.Letter).Where(l => l != "").ToList();
@@ -90,6 +111,16 @@ namespace MyFlashTest
                     v.State = kind + ": NOT RESPONDING";
                     v.Percent = total > 0 ? done / total : -1;
                     v.Progress = string.Format("Not responding since {0:HH:mm}: the drive hangs", updated);
+                    return v;
+                }
+                if (dev.Gone)
+                {
+                    DateTime since;
+                    bool known = DateTime.TryParse(Str(v.Live, "WaitingSince"), CultureInfo.InvariantCulture, DateTimeStyles.None, out since);
+                    v.State = kind + ": DRIVE GONE";
+                    v.Progress = "Waiting for the drive" + (known ? " since " + since.ToString(since.Date == DateTime.Today ? "HH:mm" : "d MMM HH:mm", CultureInfo.InvariantCulture) : "");
+                    v.Percent = total > 0 && phase != "waiting for the drive" ? done / total : -1;
+                    v.Speed = "";
                     return v;
                 }
                 if (total > 0)
@@ -147,6 +178,12 @@ namespace MyFlashTest
         {
             FlashDrive f = d.Drive;
             List<string> lines = new List<string>();
+            if (d.Gone)
+            {
+                lines.Add(f.Model + (f.DiskSize > 0 ? ", declared " + FormatMB(f.SizeMB) : ""));
+                lines.Add("Not connected: a test of it is waiting for it to come back");
+                return lines;
+            }
             lines.Add(f.Model + ", USB " + (f.VidPid != "" ? f.VidPid : "?") + (f.Serial != "" ? ", serial " + f.Serial : ", no serial"));
             if (!d.Media) return lines;
             if (f.ReadOnly) lines.Add(FlashDrive.ReadOnlyText);
